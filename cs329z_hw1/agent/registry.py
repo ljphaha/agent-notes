@@ -45,4 +45,5 @@ class ToolRegistry:
             return ToolResult("ok", str(result))
         except Exception as e:
             return ToolResult("tool_error", f"Tool '{name}' raised an error: {e}")
+
     
