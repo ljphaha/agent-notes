@@ -6,8 +6,12 @@ from cs329z_hw1 import tokens
 
 SystemPrompt = """You are a helpful assistant that can call tools to answer questions. """
 
+# 一个 AgentSession 就是一段对话：每次 send 都接着之前的对话继续。
+# self.message 是发给模型的消息（模型的工作记忆）；self.transcript 是只追加、永不修改的事件日志。
 class AgentSession:
     def __init__(self, lm,tools: ToolRegistry, config):
+        # 要在多次 send 之间记住的东西都放在 self 上：模型、配置、工具箱、对话、日志。
+        # 第一条消息是 system：任务说明 + render_tools 列出的所有工具。
         self.lm = lm
         self.tools = tools
         self.config = config
@@ -18,19 +22,23 @@ class AgentSession:
 
     def send(self, user_message: str) -> AgentResult:
         """Send a message to the agent and return the result."""
-        token_used=0
-        malformed_count=0
+        # 这两个计数器只属于这一次 send，所以是局部变量，每次 send 都从 0 开始。
+        token_used=0         # 这次 send 累计用掉的 token
+        malformed_count=0    # 连续格式错误的次数，到 3 就停
         self.message.append({"role": "user", "content": user_message})
         self.transcript.append({"type": "user", "content": user_message})
 
+        # 用 for 保证这次 send 最多调用 max_turns 次模型，不会死循环
         for _ in range(self.config.max_turns):
-            # 1. 把 transcript 和 user_message 发给模型，得到模型的 raw_reply
+            # 1. 每次调用模型之前检查 token 预算，用完了就停
             if token_used >= self.config.token_budget:
                 return AgentResult(
                     text="Token budget exceeded",
                     status="token_budget",
                     transcript=self.transcript.copy(),
                 )
+            # 2. 调用模型。只接住 OutputTruncated（回复被截断，算一次格式错误）；
+            #    其他异常是真正的故障，不接住，让它抛给调用方。
             try:
                 raw_reply = self.lm(self.message)
             except OutputTruncated as e:
@@ -39,16 +47,17 @@ class AgentSession:
                 self.transcript.append({"type": "error", "content": f"Model output truncated and it is not empty: {e}"})
                 self.message.append({"role": "user", "content": f"Model output truncated and write a new shorter message"})
                 continue
+            # 3. 不管回复是什么，都先把模型的原话存进 message 和 transcript（放在分支之前，每轮都做）
             self.message.append({"role": "assistant", "content": raw_reply})
             self.transcript.append({"type": "assistant", "content": raw_reply})
             token_used += tokens.count_message_tokens(self.message)
 
-            # 2. 用 parse_response 解析 raw_reply，得到 ParsedResponse
+            # 4. 解析回复。text 是去掉调用后剩下的文字，返回给用户时不能是空的
             parsed_response = protocol.parse_response(raw_reply)
             text = parsed_response.text
             if len(text) == 0:
                 text = "(no text)"
-            # 3. 如果有 error，malformed_count += 1，并把 error 放进 transcript 里
+            # 5. 格式错误（解析失败）：先计数加一，到 3 就停；否则记 error 事件，把同一段错误告诉模型，让它重试
             if parsed_response.error is not None:
                 malformed_count += 1
                 if malformed_count >= 3:
@@ -68,7 +77,8 @@ class AgentSession:
                      }
                 ) 
                 continue
-            # 4. 如果有 tool_call，执行它，并把结果发回模型继续对话
+            # 6. 有工具调用：记 tool_call → 执行 → 记 tool_result → 用 user 角色把结果告诉模型。
+            #    工具名不存在、参数不对，execute 内部会处理，通过 status 告诉我们。
             if parsed_response.tool_call is not None:
                 tool_call = parsed_response.tool_call
                 self.transcript.append(
@@ -89,7 +99,8 @@ class AgentSession:
                         "content": f"Tool '{tool_call.name}' returned: {tool_result.content}",
                     }
                 )
-                # 5. 如果工具调用返回的status是 “unknown_tool” 或 “invalid_args”,malformed_count += 1，并把错误信息放进 transcript 和 message 里
+                # 7. unknown_tool / invalid_args 也算格式错误：计数加一，到 3 就停。
+                #    ok 和 tool_error 是正常的回复（tool_error 是工具的问题，不是模型的错），计数清零。
                 if tool_result.status in ["unknown_tool", "invalid_args"]:
                     malformed_count += 1
                     if malformed_count >= 3:
@@ -103,12 +114,13 @@ class AgentSession:
                     malformed_count = 0
                 continue
 
-            # 5. 没有工具调用，说明模型给出了最终答案 → 返回 AgentResult("done")
+            # 8. 没有工具调用，说明模型给出了最终答案 → done
             return AgentResult(
                 text=text,
                 status="done",
                 transcript=self.transcript.copy(),
             )
+        # 9. for 循环跑完都没有给出最终答案 → 用完了 max_turns
         return AgentResult(
             text="Stopped after max turns",
             status="max_turns",
@@ -117,4 +129,5 @@ class AgentSession:
 
     def set_mode(self, mode: str)-> None:
         """Set the agent's mode to either "confirm" or "auto"."""
+        # 现在只是记下模式，P13（用户审批）才真正用到它
         self.config.mode = mode
