@@ -12,9 +12,12 @@
 | P2 daily_digest | 并发给一天的邮件分类，丢掉 ignore，每个讨论串只留最紧急的一封，再用一次调用写出不超过 300 词的晨报 | [`digest.py`](cs329z_hw1/pipelines/digest.py) | live 5/5 天，长度、必须提到的名字、不提 ignore 三项全过 |
 | P3 bm25 | 从零实现倒排索引和 BM25（Lucene IDF，k1 = 1.5，b = 0.75） | [`bm25.py`](cs329z_hw1/pipelines/bm25.py) | 18/18 |
 | P4 email_qa | BM25 检索加 LLM 的多跳问答循环，最多搜索 3 次 | [`email_qa.py`](cs329z_hw1/pipelines/email_qa.py) | live 24/25（1 跳 12/12，2 跳 12/13）；答对的 24 题都引用了正确的邮件 |
-| P5–P17 | Part 2：Cardinal Agent | | 未开始 |
+| P5 tool_registry | 工具注册表：列出工具清单；先用 JSON Schema 检查调用，再执行；所有结果包装成 `ToolResult`，从不抛异常 | [`registry.py`](cs329z_hw1/agent/registry.py) | 44/44 |
+| P6 tool_protocol | 工具调用的文本格式 `<tool_call>{"name": ..., "args": ...}</tool_call>`：生成给模型看的工具说明、解析模型回复、把调用写成文字 | [`protocol.py`](cs329z_hw1/agent/protocol.py) | 确定性测试全过；live 20/20（要求 ≥ 18） |
+| P7 agent_loop | agent 主循环：调用模型、执行工具、把结果交回模型，直到给出答案；处理格式错误、轮数和 token 预算，记录事件日志 | [`session.py`](cs329z_hw1/agent/session.py) | 31/31 |
+| P8–P17 | Part 2 的其余部分：检索工具、终端、压缩、记忆、用户审批、防护、评测 | | 未开始 |
 
-P1 到 P4 的确定性测试共 63 个，全部通过。测试只通过 [`adapters.py`](cs329z_hw1/adapters.py) 调用上面这些代码。live 测试用的是评分模型 `openai/gpt-6-luna`（经 OpenRouter）。
+P1 到 P7 的确定性测试共 198 个，全部通过。测试只通过 [`adapters.py`](cs329z_hw1/adapters.py) 调用上面这些代码。live 测试用的是评分模型 `openai/gpt-6-luna`（经 OpenRouter）。
 
 ## 设计要点
 
@@ -22,14 +25,17 @@ P1 到 P4 的确定性测试共 63 个，全部通过。测试只通过 [`adapte
 - **P2**：ignore 的邮件不放进交给写作模型的材料，模型看不到就不会提到。长度靠 prompt 规定结构来控制（每条 urgent 一句话，其余合起来不超过三句），只写一个总词数控制不住。
 - **P3**：倒排表是 `词 → [(文档编号, 词频)]`，搜索只读查询词对应的那几条。查询里重复的词只算一次；排序用 `(-分数, 文档编号)`，同分时编号小的在前。
 - **P4**：用 `for hop in range(3)` 保证搜索次数不超过预算。模型回复 `{"action": "search", ...}` 或 `{"action": "answer", ...}`；`parse_reply` 只负责把 JSON 读出来，由循环决定下一步。模型给出的依据邮件只保留这次真正搜到过的 id。3 次搜索用完后，再要求模型根据已有邮件作答一次。
+- **P5**：工具按名字存在 dict 里。`execute` 第一步就调用 `validate`，所以两者对同一次调用的判断一定一致；参数不合格时根本不调用工具。工具抛出的任何异常都被接住，变成 `tool_error`，异常消息原样放进 content。
+- **P6**：解析时用 `json.JSONDecoder().raw_decode` 读出一个完整的 JSON 值，所以参数字符串里出现 `</tool_call>` 也不会读错；JSON 读不完整（被截断）就返回 error。`</tool_call>` 后面再出现 `<tool_call>` 就是第二个调用，按规定报错。给模型的说明先列出所有工具，再写一次调用格式和规则：有工具能做的事就调用工具，只写"我去查一下"不算调用。
+- **P7**：工具结果用 `user` 角色发回模型，因为它来自外部，不是模型自己说的。每轮先把模型的原话存进对话，再根据解析结果分支。只接住 `OutputTruncated`，模型调用的其他异常照常抛出。轮数和 token 计数是每次 `send` 的局部变量；解析失败、`unknown_tool`、`invalid_args` 算格式错误，连续 3 次就停止，`tool_error` 不算。
 
 ## 怎么运行
 
 ```sh
 cp .env.example .env               # 填入 OPENROUTER_API_KEY
 uv run python data/download.py     # 解压邮件数据
-uv run pytest tests/test_priority.py tests/test_daily_digest.py tests/test_bm25.py tests/test_email_qa.py           # 确定性测试，不花钱
-uv run pytest tests/test_priority.py tests/test_daily_digest.py tests/test_email_qa.py -m live -s                   # live 测试，会调用模型
+uv run pytest tests/test_priority.py tests/test_daily_digest.py tests/test_bm25.py tests/test_email_qa.py tests/test_tool_registry.py tests/test_tool_protocol.py tests/test_agent_loop.py   # 确定性测试，不花钱
+uv run pytest tests/test_priority.py tests/test_daily_digest.py tests/test_email_qa.py tests/test_tool_protocol.py -m live -s                   # live 测试，会调用模型
 ```
 
 ---
