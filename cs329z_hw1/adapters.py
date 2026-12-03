@@ -40,7 +40,7 @@ from cs329z_hw1.types import (
     ToolSpec
 )
 from cs329z_hw1.pipelines import priority, digest,bm25,email_qa
-from cs329z_hw1.agent import registry,protocol, session
+from cs329z_hw1.agent import doc_tool, registry,protocol, session
 # ======================================================================
 # Part 1: LLM pipelines
 # ======================================================================
@@ -352,7 +352,7 @@ def run_build_doc_index(docs: list[dict]) -> Any:
     it to both; your ``search_docs`` and ``read_doc`` tools should build it
     the first time a tool needs it and share it.
     """
-    raise NotImplementedError
+    return doc_tool.run_build_docs_index(docs)
 
 
 def run_search_docs(index: Any, query: str, k: int = 5) -> list[SearchResult]:
@@ -369,7 +369,7 @@ def run_search_docs(index: Any, query: str, k: int = 5) -> list[SearchResult]:
       document and its snippet contains the word.
     * The same call returns the same results every time.
     """
-    
+    return doc_tool.run_search_docs(index, query, k)
 
 
 def run_read_doc(index: Any, doc_id: str, start_line: int = 1) -> DocWindow:
@@ -388,4 +388,4 @@ def run_read_doc(index: Any, doc_id: str, start_line: int = 1) -> DocWindow:
     * An unknown ``doc_id``, or a ``start_line`` outside
       ``1..total_lines``, raises ValueError or LookupError.
     """
-    raise NotImplementedError
+    return doc_tool.run_read_doc(index, doc_id, start_line)
