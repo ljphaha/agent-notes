@@ -40,7 +40,7 @@ from cs329z_hw1.types import (
     ToolSpec
 )
 from cs329z_hw1.pipelines import priority, digest,bm25,email_qa
-from cs329z_hw1.agent import registry,protocol
+from cs329z_hw1.agent import registry,protocol, session
 # ======================================================================
 # Part 1: LLM pipelines
 # ======================================================================
@@ -339,7 +339,7 @@ def run_agent_session(
     * Nothing in a tool result changes the mode, the approval policy or
       the deny rules.
     """
-    raise NotImplementedError
+    return session.AgentSession(lm, tools, config)
 
 
 def run_build_doc_index(docs: list[dict]) -> Any:
