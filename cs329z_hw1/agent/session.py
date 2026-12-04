@@ -1,3 +1,4 @@
+from cs329z_hw1.agent import cardinal_tool
 from cs329z_hw1.types import AgentResult
 from cs329z_hw1.agent import protocol
 from cs329z_hw1.agent.registry import ToolRegistry
@@ -16,7 +17,20 @@ class AgentSession:
         self.tools = tools
         self.config = config
         self.transcript = []
-        self.registry=ToolRegistry(tools)
+        # 决定这个 session 有哪些工具（P8）：
+        #   tools=None    → 默认的十个 Cardinal 工具（里面已经有 ask_user / remember / recall）
+        #   tools 是列表  → 就用这些；有真人用户（config.user）才加 ask_user，
+        #                   有记忆目录（config.memory_dir）才加 remember 和 recall
+        if tools is None:
+            self.registry=ToolRegistry(cardinal_tool.cardinal_tools())
+        else:
+            tools=list(tools)
+            if config.user is not None:
+                tools.append(cardinal_tool.cardinal_spec(name="ask_user", description="Ask the user a question and return their response.", fn=cardinal_tool.ask_user))
+            if config.memory_dir is not None:
+                tools.append(cardinal_tool.cardinal_spec(name="remember", description="Store a fact in the agent's memory.", fn=cardinal_tool.remember))
+                tools.append(cardinal_tool.cardinal_spec(name="recall", description="Recall facts from the agent's memory based on a query.", fn=cardinal_tool.recall))
+            self.registry=ToolRegistry(tools)
         self.message=[{"role": "system", "content": SystemPrompt + protocol.render_tools(self.registry.schemas())}]
 
 
