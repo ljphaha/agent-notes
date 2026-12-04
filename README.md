@@ -15,9 +15,11 @@
 | P5 tool_registry | 工具注册表：列出工具清单；先用 JSON Schema 检查调用，再执行；所有结果包装成 `ToolResult`，从不抛异常 | [`registry.py`](cs329z_hw1/agent/registry.py) | 44/44 |
 | P6 tool_protocol | 工具调用的文本格式 `<tool_call>{"name": ..., "args": ...}</tool_call>`：生成给模型看的工具说明、解析模型回复、把调用写成文字 | [`protocol.py`](cs329z_hw1/agent/protocol.py) | 确定性测试全过；live 20/20（要求 ≥ 18） |
 | P7 agent_loop | agent 主循环：调用模型、执行工具、把结果交回模型，直到给出答案；处理格式错误、轮数和 token 预算，记录事件日志 | [`session.py`](cs329z_hw1/agent/session.py) | 31/31 |
-| P8–P17 | Part 2 的其余部分：检索工具、终端、压缩、记忆、用户审批、防护、评测 | | 未开始 |
+| P8 cardinal | 完整 agent 的默认工具箱：`tools=None` 时注册十个 Cardinal 工具（未做的先放空壳）；传入工具列表时复制一份，有用户才加 `ask_user`，有记忆目录才加 `remember`、`recall` | [`cardinal_tool.py`](cs329z_hw1/agent/cardinal_tool.py)、[`session.py`](cs329z_hw1/agent/session.py) | 5/5 |
+| P9 search_docs | 公司文档的检索工具：按 10 行一块建 BM25 索引，搜索返回 doc_id、标题和 ≤150 token 的原文片段，`read_doc` 一次读一页、模型自己翻页 | [`doc_tool.py`](cs329z_hw1/agent/doc_tool.py) | 确定性 36/36；live 20/20（要求 ≥ 15），每段对话工具结果最多 5640 token（上限 6000） |
+| P10–P15 | Part 2 的其余部分：终端、上下文压缩、记忆、用户审批、防护、模拟用户评测 | | 未开始 |
 
-P1 到 P7 的确定性测试共 198 个，全部通过。测试只通过 [`adapters.py`](cs329z_hw1/adapters.py) 调用上面这些代码。live 测试用的是评分模型 `openai/gpt-6-luna`（经 OpenRouter）。
+P1 到 P9 的确定性测试共 239 个，全部通过。测试只通过 [`adapters.py`](cs329z_hw1/adapters.py) 调用上面这些代码。live 测试用的是评分模型 `openai/gpt-6-luna`（经 OpenRouter）。
 
 ## 设计要点
 
@@ -28,14 +30,16 @@ P1 到 P7 的确定性测试共 198 个，全部通过。测试只通过 [`adapt
 - **P5**：工具按名字存在 dict 里。`execute` 第一步就调用 `validate`，所以两者对同一次调用的判断一定一致；参数不合格时根本不调用工具。工具抛出的任何异常都被接住，变成 `tool_error`，异常消息原样放进 content。
 - **P6**：解析时用 `json.JSONDecoder().raw_decode` 读出一个完整的 JSON 值，所以参数字符串里出现 `</tool_call>` 也不会读错；JSON 读不完整（被截断）就返回 error。`</tool_call>` 后面再出现 `<tool_call>` 就是第二个调用，按规定报错。给模型的说明先列出所有工具，再写一次调用格式和规则：有工具能做的事就调用工具，只写"我去查一下"不算调用。
 - **P7**：工具结果用 `user` 角色发回模型，因为它来自外部，不是模型自己说的。每轮先把模型的原话存进对话，再根据解析结果分支。只接住 `OutputTruncated`，模型调用的其他异常照常抛出。轮数和 token 计数是每次 `send` 的局部变量；解析失败、`unknown_tool`、`invalid_args` 算格式错误，连续 3 次就停止，`tool_error` 不算。
+- **P8**：十个工具都是普通函数，参数名和 [`cardinal.py`](cs329z_hw1/cardinal.py) 的 schema 一致，用 `cardinal_spec` 包成 `ToolSpec`。传进来的工具列表先 `list(tools)` 复制再追加，避免改动调用方的列表、让上一个 session 加的工具漏进下一个。
+- **P9**：索引单位是块而不是整篇文档，这样 BM25 命中的那一块本身就含查询词，直接截前 600 个字符当片段。文档索引在工具第一次被调用时才建。live 测试一开始只对 3 到 5 题，原因不在检索，而在模型常回一句"我去查一下"却不调用工具：system prompt 改为说明模型对公司一无所知、只写计划会直接结束、不许向用户要文档；循环里如果回复以 "I'll" / "Let me" 开头或为空，就推它一次。system prompt 里不写具体工具名，否则只给了测试工具的 session 看起来也有 Cardinal 工具。每页从 1500 token 降到 800，把每段对话的工具结果控制在 6000 token 以内。
 
 ## 怎么运行
 
 ```sh
 cp .env.example .env               # 填入 OPENROUTER_API_KEY
 uv run python data/download.py     # 解压邮件数据
-uv run pytest tests/test_priority.py tests/test_daily_digest.py tests/test_bm25.py tests/test_email_qa.py tests/test_tool_registry.py tests/test_tool_protocol.py tests/test_agent_loop.py   # 确定性测试，不花钱
-uv run pytest tests/test_priority.py tests/test_daily_digest.py tests/test_email_qa.py tests/test_tool_protocol.py -m live -s                   # live 测试，会调用模型
+uv run pytest tests/test_priority.py tests/test_daily_digest.py tests/test_bm25.py tests/test_email_qa.py tests/test_tool_registry.py tests/test_tool_protocol.py tests/test_agent_loop.py tests/test_cardinal.py tests/test_search_docs.py   # 确定性测试，不花钱
+uv run pytest tests/test_priority.py tests/test_daily_digest.py tests/test_email_qa.py tests/test_tool_protocol.py tests/test_search_docs.py -m live -s   # live 测试，会调用模型
 ```
 
 ---
