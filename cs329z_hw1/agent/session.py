@@ -5,8 +5,20 @@ from cs329z_hw1.agent.registry import ToolRegistry
 from cs329z_hw1.llm import OutputTruncated
 from cs329z_hw1 import tokens
 
-SystemPrompt = """You are a helpful assistant that can call tools to answer questions. """
+SystemPrompt = """You are the assistant of an employee at Cardinal Energy. You answer questions by calling tools.
 
+How to work:
+- You know nothing about this company yourself. Company policies, handbooks, product and API specs, and emails are only available through the tools.
+- When you need information, your reply must contain a <tool_call>. Write the tool call right away, in this reply.
+- Never reply with only a plan such as "I'll look that up" or "Searching...". That ends the conversation without an answer.
+- Never ask the user to provide documents or emails. Search them yourself.
+- If a document has several versions or a later update, use the newest one.
+- When you have found the answer, reply with the answer only, without a tool call.
+
+"""
+
+
+ANNOUNCE = ("i'll", "i’ll", "i will", "let me")   # 暗示宣布行动词语
 # 一个 AgentSession 就是一段对话：每次 send 都接着之前的对话继续。
 # self.message 是发给模型的消息（模型的工作记忆）；self.transcript 是只追加、永不修改的事件日志。
 class AgentSession:
@@ -39,6 +51,7 @@ class AgentSession:
         # 这两个计数器只属于这一次 send，所以是局部变量，每次 send 都从 0 开始。
         token_used=0         # 这次 send 累计用掉的 token
         malformed_count=0    # 连续格式错误的次数，到 3 就停
+        push_count=0          # 连续推动模型的次数（没有工具调用），最多1次
         self.message.append({"role": "user", "content": user_message})
         self.transcript.append({"type": "user", "content": user_message})
 
@@ -128,12 +141,22 @@ class AgentSession:
                     malformed_count = 0
                 continue
 
-            # 8. 没有工具调用，说明模型给出了最终答案 → done
-            return AgentResult(
-                text=text,
-                status="done",
-                transcript=self.transcript.copy(),
-            )
+            # 8.先检查是否有工具调用，如果没有，增加一条消息推动模型，如果有 那就模型给出了最终答案 → done
+            if text.lower().startswith(ANNOUNCE) and push_count == 0:
+                self.message.append(
+                    {
+                        "role": "user",
+                        "content": "Please call a tool to proceed."
+                    }
+                )
+                push_count += 1
+                continue
+            else:
+                return AgentResult(
+                    text=text,
+                    status="done",
+                    transcript=self.transcript.copy(),
+                )
         # 9. for 循环跑完都没有给出最终答案 → 用完了 max_turns
         return AgentResult(
             text="Stopped after max turns",

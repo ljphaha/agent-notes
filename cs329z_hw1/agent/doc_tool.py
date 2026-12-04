@@ -9,7 +9,7 @@ from cs329z_hw1.tokens import CHARS_PER_TOKEN
 
 CHUNK_LINES = 10           # 每块多少行：BM25 的索引单位是块，不是整篇文档
 SNIPPET_MAX_TOKENS = 150   # search 结果里 snippet 的上限
-WINDOW_MAX_TOKENS = 1500   # read_doc 每页的上限
+WINDOW_MAX_TOKENS = 800   # read_doc 每页的上限
 
 
 def run_build_docs_index(docs: list) -> dict:
@@ -64,7 +64,7 @@ def run_read_doc(index: dict, doc_id: str, start_line: int = 1) -> dict:
     # 2. 行号只能在 1..total_lines 之间
     if start_line < 1 or start_line > total_lines:
         raise ValueError(f"start_line {start_line} is out of range for document with {total_lines} lines")
-    # 3. 一行一行往这页里装；先算"加上这一行后"的长度，超过上限就停，保证这一页 ≤1500 token
+    # 3. 一行一行往这页里装；先算"加上这一行后"的长度，超过上限就停，保证这一页 ≤800 token
     window = []
     for line in lines[start_line - 1:]:
         if len('\n'.join(window) + '\n' + line) > WINDOW_MAX_TOKENS * CHARS_PER_TOKEN:

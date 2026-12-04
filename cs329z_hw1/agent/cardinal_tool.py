@@ -14,9 +14,20 @@
 
 from cs329z_hw1.cardinal import cardinal_spec
 from cs329z_hw1.agent import doc_tool
+from cs329z_hw1 import data
 
+#懒加载建立文档索引，供search_docs和read_doc使用
+docs_index = None
+
+def get_docs_index():
+    global docs_index
+    if docs_index is None:
+        docs_index = doc_tool.run_build_docs_index(data.load_docs())
+    return docs_index
 
 # ---- 十个工具函数 ----
+
+
 
 def search_emails(query: str, k: int = 5) -> list[dict]:
     raise NotImplementedError
@@ -31,10 +42,10 @@ def daily_digest(date: str) -> dict:
     raise NotImplementedError
 
 def search_docs(query: str, k: int = 5) -> list[dict]:
-    raise NotImplementedError
+    return doc_tool.run_search_docs(get_docs_index(), query, k)
 
 def read_doc(doc_id: str, start_line: int = 1) -> dict:
-    raise NotImplementedError
+    return doc_tool.run_read_doc(get_docs_index(), doc_id, start_line)
 
 def run_terminal(cmd: str) -> str:
     raise NotImplementedError
