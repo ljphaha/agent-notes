@@ -4,23 +4,28 @@
 所以函数的参数名必须和 cardinal.py 里 CARDINAL_TOOLS 的 schema 一致，
 可选参数要写默认值（k=5、start_line=1）。
 
-现在大多是空壳（raise NotImplementedError），后面的题逐个填上：
-  search_docs, read_doc                               P9
-  run_terminal                                        P10
-  remember, recall                                    P12
-  ask_user                                            P13
-  search_emails, read_email, email_qa, daily_digest   用 Part 1 的代码包一层
+各工具的状态：
+  search_docs, read_doc                               P9 已完成：包一层 doc_tool，补上共用的文档索引
+  run_terminal                                        P10 已完成：在 terminal.py 里用 make_run_terminal(config) 造
+  remember, recall                                    P12，现在是空壳（raise NotImplementedError）
+  ask_user                                            P13，现在是空壳
+  search_emails, read_email, email_qa, daily_digest   用 Part 1 的代码包一层，现在是空壳
+
+模型没给、工具又需要的东西，有两种补法：
+  所有 session 都一样的（文档索引）→ 模块级变量 + 懒加载，大家共用一份
+  每个 session 不同的（config 里的工作区、超时）→ 在 cardinal_tools(config) 里用闭包现造
 """
 
 from cs329z_hw1.cardinal import cardinal_spec
 from cs329z_hw1.agent import doc_tool,terminal
 from cs329z_hw1 import data
 
-#懒加载建立文档索引，供search_docs和read_doc使用
+# 文档索引：search_docs 和 read_doc 共用一份。
+# 懒加载：import 时不建，第一次调用工具时才建，之后一直复用
 docs_index = None
 
 def get_docs_index():
-    global docs_index
+    global docs_index   # 要给模块级变量重新赋值，必须先声明 global
     if docs_index is None:
         docs_index = doc_tool.run_build_docs_index(data.load_docs())
     return docs_index
@@ -62,6 +67,8 @@ def ask_user(question: str) -> str:
 
 def cardinal_tools(config) -> list:
     """返回十个 ToolSpec 的列表，AgentSession 在 tools=None 时用它。
+
+    config 是这个 session 的设置，传给需要它的工具（run_terminal）。
 
     cardinal_spec(名字, 描述, 函数) 造一个 ToolSpec：schema 和 read_only 来自 cardinal.py，
     描述是给模型看的（决定它什么时候调用哪个工具），函数传本身、不加括号。

@@ -18,7 +18,10 @@ How to work:
 """
 
 
-ANNOUNCE = ("i'll", "i’ll", "i will", "let me")   # 暗示宣布行动词语
+# system prompt 里不写具体工具名：只给了测试工具的 session 也会用它，写了会被当成多了 Cardinal 工具。
+
+# 模型"光说不做"时回复的开头（两种撇号都要写）。第 8 步用它判断要不要推模型一次
+ANNOUNCE = ("i'll", "i’ll", "i will", "let me")
 # 一个 AgentSession 就是一段对话：每次 send 都接着之前的对话继续。
 # self.message 是发给模型的消息（模型的工作记忆）；self.transcript 是只追加、永不修改的事件日志。
 class AgentSession:
@@ -51,7 +54,7 @@ class AgentSession:
         # 这两个计数器只属于这一次 send，所以是局部变量，每次 send 都从 0 开始。
         token_used=0         # 这次 send 累计用掉的 token
         malformed_count=0    # 连续格式错误的次数，到 3 就停
-        push_count=0          # 连续推动模型的次数（没有工具调用），最多1次
+        push_count=0          # 这次 send 里推过模型几次，最多 1 次
         self.message.append({"role": "user", "content": user_message})
         self.transcript.append({"type": "user", "content": user_message})
 
@@ -141,7 +144,10 @@ class AgentSession:
                     malformed_count = 0
                 continue
 
-            # 8.先检查是否有工具调用，如果没有，增加一条消息推动模型，如果有 那就模型给出了最终答案 → done
+            # 8. 走到这里，这条回复一定没有工具调用（有调用的已在第 6 步 continue 掉了）。
+            #    回复像是在宣布行动（"I'll look that up"）却没调用工具 → 推模型一次，让它直接调用；
+            #    只看回复开头，不看之前调没调过工具，这样确定性测试里正常的 "Hello." 不会被推。
+            #    其余情况 → 这就是最终答案 → done
             if text.lower().startswith(ANNOUNCE) and push_count == 0:
                 self.message.append(
                     {
