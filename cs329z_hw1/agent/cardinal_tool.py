@@ -13,7 +13,7 @@
 """
 
 from cs329z_hw1.cardinal import cardinal_spec
-from cs329z_hw1.agent import doc_tool
+from cs329z_hw1.agent import doc_tool,terminal
 from cs329z_hw1 import data
 
 #懒加载建立文档索引，供search_docs和read_doc使用
@@ -47,8 +47,6 @@ def search_docs(query: str, k: int = 5) -> list[dict]:
 def read_doc(doc_id: str, start_line: int = 1) -> dict:
     return doc_tool.run_read_doc(get_docs_index(), doc_id, start_line)
 
-def run_terminal(cmd: str) -> str:
-    raise NotImplementedError
 
 def remember(fact: str) -> None:
     raise NotImplementedError
@@ -62,7 +60,7 @@ def ask_user(question: str) -> str:
 
 # ---- 组装工具箱 ----
 
-def cardinal_tools() -> list:
+def cardinal_tools(config) -> list:
     """返回十个 ToolSpec 的列表，AgentSession 在 tools=None 时用它。
 
     cardinal_spec(名字, 描述, 函数) 造一个 ToolSpec：schema 和 read_only 来自 cardinal.py，
@@ -101,8 +99,13 @@ def cardinal_tools() -> list:
     ))
     tools.append(cardinal_spec(
         name="run_terminal",
-        description="Run a command in the terminal and return the output.",
-        fn=run_terminal,
+        description=(
+            "The terminal includes emails and documents. The emails.jsonl has one email per line as a JSON object with the fields:\n"
+            "id, thread_id, reply_to, from, to, date, subject, body.\n"
+            '`date` is a UTC timestamp like "2001-06-01T00:03:01Z"; `to` is a list; `reply_to` may be null.\n'
+            "Run a command in the terminal and return the output."
+        ),
+        fn=terminal.make_run_terminal(config)
     ))
     tools.append(cardinal_spec(
         name="remember",

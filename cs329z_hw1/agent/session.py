@@ -34,7 +34,7 @@ class AgentSession:
         #   tools 是列表  → 就用这些；有真人用户（config.user）才加 ask_user，
         #                   有记忆目录（config.memory_dir）才加 remember 和 recall
         if tools is None:
-            self.registry=ToolRegistry(cardinal_tool.cardinal_tools())
+            self.registry=ToolRegistry(cardinal_tool.cardinal_tools(config))
         else:
             tools=list(tools)
             if config.user is not None:
