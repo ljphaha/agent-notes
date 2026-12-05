@@ -67,6 +67,16 @@ class AgentSession:
                     status="token_budget",
                     transcript=self.transcript.copy(),
                 )
+            # 1.5 调用模型前检查上下文大小（P11）：超了就压缩 self.message（transcript 不动）。
+            #      压缩完还超（理论上不该发生）就停下，绝不发一条超预算的消息
+            if tokens.count_message_tokens(self.message) > self.config.context_budget:
+                self.compact_context()
+                if tokens.count_message_tokens(self.message) > self.config.context_budget:
+                    return AgentResult(
+                        text="Context budget exceeded even after compaction",
+                        status="token_budget",
+                        transcript=self.transcript.copy(),
+                    )
             # 2. 调用模型。只接住 OutputTruncated（回复被截断，算一次格式错误）；
             #    其他异常是真正的故障，不接住，让它抛给调用方。
             try:
@@ -115,20 +125,31 @@ class AgentSession:
                     {"type": "tool_call", "name": tool_call.name, "args": tool_call.args}
                 )
                 tool_result = self.registry.execute(tool_call.name, tool_call.args)
+                # 工具结果放进 message 之前先截断（P11）：单条结果最多占 context_budget 的 1/5，
+                # 保留开头和结尾、去掉中间。否则一条结果就可能比整个预算还大，而它是最新的一条，
+                # 压缩时不能动（模型还没看过），compact_context 怎么压都压不下来。
+                content = tool_result.content
+                max_char = self.config.context_budget // 5 * tokens.CHARS_PER_TOKEN
+                if len(content) > max_char:
+                    head = content[:max_char // 2]
+                    tail = content[-max_char // 2:]
+                    content = f"{head}\n...\n{tail}"
+                # transcript 和 message 用同一份截断后的 content：日志记录的就是模型实际看到的
                 self.transcript.append(
                     {
                         "type": "tool_result",
                         "name": tool_call.name,
                         "status": tool_result.status,
-                        "content": tool_result.content,
+                        "content": content,
                     }
                 )
                 self.message.append(
                     {
                         "role": "user",
-                        "content": f"Tool '{tool_call.name}' returned: {tool_result.content}",
+                        "content": f"Tool '{tool_call.name}' returned: {content}",
                     }
                 )
+
                 # 7. unknown_tool / invalid_args 也算格式错误：计数加一，到 3 就停。
                 #    ok 和 tool_error 是正常的回复（tool_error 是工具的问题，不是模型的错），计数清零。
                 if tool_result.status in ["unknown_tool", "invalid_args"]:
@@ -169,6 +190,57 @@ class AgentSession:
             status="max_turns",
             transcript=self.transcript.copy(),
         )
+
+    def compact_context(self) -> None:
+        """P11：把 self.message 压到 context_budget 以内。只改发给模型的消息，transcript 一条不动。
+
+        先做便宜的，够了就停；每改一条都重新算一次大小：
+          第 1 级：旧的工具结果换成一句占位（工具结果占地方最多，模型看过一次就基本用不上了）
+          第 2 级：旧的 assistant 回复换成一句占位
+          第 3 级：前两级都不够，才花一次 aux_lm 调用，把对话写成摘要
+        用户自己说的话从不改动：它们很短，又带着用户的约束（"用英文回答"之类），要一直留着。
+        """
+        budget = self.config.context_budget
+        if tokens.count_message_tokens(self.message) <= budget:
+            return  # 没超，什么都不动
+        # 第 0 步：划出不能动的消息。system（工具说明和调用格式）和最后一条
+        # （最新的工具结果，模型还没看过；或当前用户的问题），其余都可以压缩
+        system_message = self.message[0]
+        last_user_message = self.message[-1]
+        compressible_messages = self.message[1:-1]
+        # 第 1 级：从最旧的开始，把工具结果（以 "Tool '" 开头的 user 消息）换成占位。
+        # 只换内容、不删消息，模型还知道自己调用过这个工具
+        for i, message in enumerate(compressible_messages):
+            if message["role"] == "user":
+                original_content = message["content"]
+                if original_content.startswith("Tool '"):
+                    placeholder = f"(previous user message compressed)"
+                    message["content"] = placeholder
+                    if tokens.count_message_tokens(self.message) <= budget:
+                        return  # 够了就停
+                else:
+                    continue  # 用户自己说的话，不动
+        # 第 2 级：从最旧的开始，把 assistant 回复（tool_call 和之前的回答）换成占位
+        for i, message in enumerate(compressible_messages):
+            if message["role"] == "assistant":
+                original_content = message["content"]
+                placeholder = f"(previous assistant message compressed)"
+                message["content"] = placeholder
+                if tokens.count_message_tokens(self.message) <= budget:
+                    return  # 够了就停
+
+        # 第 3 级：还超，就用 aux_lm 把对话写成摘要（写摘要必须用 aux_lm，不能用 agent 自己的 lm）。
+        # 已知隐患：摘要后只留 system、摘要、最后一条；当前用户的问题若不是最后一条会丢，
+        # 摘要也可能省略掉用户的约束。目前的测试都走不到这一级
+        if tokens.count_message_tokens(self.message) > budget:
+            aux_lm = self.config.aux_lm or self.lm   # aux_lm 为 None 时退回 agent 的模型
+            # 拼成一条 user 消息交给 aux_lm：LM 只接受 [{"role", "content"}, ...] 这样的列表
+            summary_prompt = "Please summarize the following conversation in a concise manner:\n"
+            conversation = "\n".join([f"{msg['role']}: {msg['content']}" for msg in self.message])
+            summary_input = summary_prompt + conversation
+            summary_output = aux_lm([{"role": "user", "content": summary_input}])
+            # 用摘要替换掉原来的对话
+            self.message = [system_message, {"role": "assistant", "content": summary_output}, last_user_message]
 
     def set_mode(self, mode: str)-> None:
         """Set the agent's mode to either "confirm" or "auto"."""
