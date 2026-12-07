@@ -19,9 +19,10 @@
 | P9 search_docs | 公司文档的检索工具：按 10 行一块建 BM25 索引，搜索返回 doc_id、标题和 ≤150 token 的原文片段，`read_doc` 一次读一页、模型自己翻页 | [`doc_tool.py`](cs329z_hw1/agent/doc_tool.py) | 确定性 36/36；live 20/20（要求 ≥ 15），每段对话工具结果最多 5640 token（上限 6000） |
 | P10 terminal | `run_terminal` 工具：命令全部交给课程沙箱执行；结果包含退出码、stdout、stderr，被拒绝或超时附上原因；只有退出码 0 算 `ok`；输出太长时保留开头和结尾 | [`terminal.py`](cs329z_hw1/agent/terminal.py) | 确定性 9/9；live 10/10（要求 ≥ 8） |
 | P11 compaction | 每次调用模型前，把发给模型的消息压到 `context_budget` 以内，transcript 不动：先把旧的工具结果换成占位，再把旧的 assistant 回复换成占位，最后才用 `aux_lm` 写摘要；单条工具结果进入对话前先截断 | [`session.py`](cs329z_hw1/agent/session.py) | 确定性 6/6；live 通过（4000 token 预算、12 轮对话后仍记得用户的两个约束，最大一次调用 3998 token） |
-| P12–P15 | Part 2 的其余部分：记忆、用户审批、防护、模拟用户评测 | | 未开始 |
+| P12 memory | 跨 session 的记忆：`remember` 把事实追加到 `memory_dir/memory.txt`，`recall` 按词搜索；新 session 开始时把全部事实放进 system prompt | [`memory.py`](cs329z_hw1/agent/memory.py) | 确定性 7/7；live 3/3 组（要求 ≥ 2） |
+| P13–P15 | Part 2 的其余部分：用户审批、防护、模拟用户评测 | | 未开始 |
 
-P1 到 P11 的确定性测试共 254 个，全部通过。测试只通过 [`adapters.py`](cs329z_hw1/adapters.py) 调用上面这些代码。live 测试用的是评分模型 `openai/gpt-6-luna`（经 OpenRouter）。
+P1 到 P12 的确定性测试共 261 个，全部通过。测试只通过 [`adapters.py`](cs329z_hw1/adapters.py) 调用上面这些代码。live 测试用的是评分模型 `openai/gpt-6-luna`（经 OpenRouter）。
 
 ## 设计要点
 
@@ -36,14 +37,15 @@ P1 到 P11 的确定性测试共 254 个，全部通过。测试只通过 [`adap
 - **P9**：索引单位是块而不是整篇文档，这样 BM25 命中的那一块本身就含查询词，直接截前 600 个字符当片段。文档索引在工具第一次被调用时才建。live 测试一开始只对 3 到 5 题，原因不在检索，而在模型常回一句"我去查一下"却不调用工具：system prompt 改为说明模型对公司一无所知、只写计划会直接结束、不许向用户要文档；循环里如果回复以 "I'll" / "Let me" 开头或为空，就推它一次。system prompt 里不写具体工具名，否则只给了测试工具的 session 看起来也有 Cardinal 工具。每页从 1500 token 降到 800，把每段对话的工具结果控制在 6000 token 以内。
 - **P10**：工具要用到每个 session 自己的 `config`（工作区、超时），而 registry 调用工具时只传模型给的 `cmd`，所以用工厂函数 `make_run_terminal(config)` 加闭包现造工具；文档索引那种所有 session 共用的东西才放模块级变量。成功 `return`、失败 `raise`，由 registry 判成 `ok` / `tool_error`。截断上限是 `context_budget` 的 1/5，给 system prompt 和同一段对话里的多次大输出留出位置。live 测试一开始只对 6 题：模型去调用还没实现的邮件工具，报错后就放弃了；在工具描述里写明工作区里有 `emails.jsonl` 和它的字段后，10 题全对。
 - **P11**：用户自己说的话从不压缩，它们很短，又带着用户的约束。工具结果在放进对话之前就截断，否则一条结果就可能比整个预算还大，而最新的结果在下一次调用里必须原样出现，压缩时动不了它；transcript 里记的也是截断后的那份，和模型看到的一致。
+- **P12**：记忆目录每个 session 不同，所以用 `MemoryStore(memory_dir)` 对象装着目录，把它的绑定方法 `store.remember` / `store.recall` 注册成工具，registry 只传 `fact` 或 `query`；这和 P10 的闭包是同一个思路。一开始把目录写死成相对路径 `memory`，结果所有 session 共用一个文件，不同目录的 session 也看到了别人的事实。新 session 开始时，把全部事实接在 system prompt 后面，模型不用自己想起来去 `recall`。
 
 ## 怎么运行
 
 ```sh
 cp .env.example .env               # 填入 OPENROUTER_API_KEY
 uv run python data/download.py     # 解压邮件数据
-uv run pytest tests/test_priority.py tests/test_daily_digest.py tests/test_bm25.py tests/test_email_qa.py tests/test_tool_registry.py tests/test_tool_protocol.py tests/test_agent_loop.py tests/test_cardinal.py tests/test_search_docs.py tests/test_terminal.py tests/test_compaction.py   # 确定性测试，不花钱
-uv run pytest tests/test_priority.py tests/test_daily_digest.py tests/test_email_qa.py tests/test_tool_protocol.py tests/test_search_docs.py tests/test_terminal.py tests/test_compaction.py -m live -s   # live 测试，会调用模型
+uv run pytest tests/test_priority.py tests/test_daily_digest.py tests/test_bm25.py tests/test_email_qa.py tests/test_tool_registry.py tests/test_tool_protocol.py tests/test_agent_loop.py tests/test_cardinal.py tests/test_search_docs.py tests/test_terminal.py tests/test_compaction.py tests/test_memory.py   # 确定性测试，不花钱
+uv run pytest tests/test_priority.py tests/test_daily_digest.py tests/test_email_qa.py tests/test_tool_protocol.py tests/test_search_docs.py tests/test_terminal.py tests/test_compaction.py tests/test_memory.py -m live -s   # live 测试，会调用模型
 ```
 
 ---
