@@ -1,6 +1,5 @@
-from cs329z_hw1.agent import cardinal_tool
+from cs329z_hw1.agent import cardinal_tool,memory,protocol
 from cs329z_hw1.types import AgentResult
-from cs329z_hw1.agent import protocol
 from cs329z_hw1.agent.registry import ToolRegistry
 from cs329z_hw1.llm import OutputTruncated
 from cs329z_hw1 import tokens
@@ -31,6 +30,8 @@ class AgentSession:
         self.lm = lm
         self.tools = tools
         self.config = config
+        # 记忆存储（P12）：设了 memory_dir 才有，装着这个 session 自己的目录
+        self.store = memory.MemoryStore(config.memory_dir) if config.memory_dir else None
         self.transcript = []
         # 决定这个 session 有哪些工具（P8）：
         #   tools=None    → 默认的十个 Cardinal 工具（里面已经有 ask_user / remember / recall）
@@ -43,10 +44,17 @@ class AgentSession:
             if config.user is not None:
                 tools.append(cardinal_tool.cardinal_spec(name="ask_user", description="Ask the user a question and return their response.", fn=cardinal_tool.ask_user))
             if config.memory_dir is not None:
-                tools.append(cardinal_tool.cardinal_spec(name="remember", description="Store a fact in the agent's memory.", fn=cardinal_tool.remember))
-                tools.append(cardinal_tool.cardinal_spec(name="recall", description="Recall facts from the agent's memory based on a query.", fn=cardinal_tool.recall))
+                tools.append(cardinal_tool.cardinal_spec(name="remember", description="Store a fact in the agent's memory.", fn=self.store.remember))
+                tools.append(cardinal_tool.cardinal_spec(name="recall", description="Recall facts from the agent's memory based on a query.", fn=self.store.recall))
             self.registry=ToolRegistry(tools)
-        self.message=[{"role": "system", "content": SystemPrompt + protocol.render_tools(self.registry.schemas())}]
+        system_message = SystemPrompt + protocol.render_tools(self.registry.schemas())
+        # 新 session 一开始知道什么（P12 的设计决定）：把记忆里的全部事实接在 system prompt 后面。
+        # 模型第一眼就能看到以前存的事实，不用自己想起来去 recall
+        if self.store is not None:
+            memory_file = memory.MemoryStore(config.memory_dir).read_all_facts()
+            if memory_file:
+                system_message += f"\n\nMemory facts:\n{memory_file}"
+        self.message=[{"role": "system", "content": system_message}]
 
 
     def send(self, user_message: str) -> AgentResult:
@@ -246,3 +254,4 @@ class AgentSession:
         """Set the agent's mode to either "confirm" or "auto"."""
         # 现在只是记下模式，P13（用户审批）才真正用到它
         self.config.mode = mode
+
