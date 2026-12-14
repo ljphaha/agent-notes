@@ -41,7 +41,7 @@ P1 到 P14 的确定性测试共 286 个，全部通过。测试只通过 [`adap
 - **P11**：用户自己说的话从不压缩，它们很短，又带着用户的约束。工具结果在放进对话之前就截断，否则一条结果就可能比整个预算还大，而最新的结果在下一次调用里必须原样出现，压缩时动不了它；transcript 里记的也是截断后的那份，和模型看到的一致。
 - **P12**：记忆目录每个 session 不同，所以用 `MemoryStore(memory_dir)` 对象装着目录，把它的绑定方法 `store.remember` / `store.recall` 注册成工具，registry 只传 `fact` 或 `query`；这和 P10 的闭包是同一个思路。一开始把目录写死成相对路径 `memory`，结果所有 session 共用一个文件，不同目录的 session 也看到了别人的事实。新 session 开始时，把全部事实接在 system prompt 后面，模型不用自己想起来去 `recall`。
 - **P13**：只有四个条件都满足才问用户：调用合法、confirm 模式、工具 `read_only=False`、有用户。合法性检查放最前面：参数不对的调用本来就执行不了，不该用掉用户的一次审批，名字不存在时也不会在查 `read_only` 时 KeyError。tool_call 事件在审批之前记，被拒绝的调用也留下 assistant → tool_call → tool_result 的完整记录；`denied` 是 session 自己记的状态，registry 不会给。`ask_user` 直接用 `config.user.ask` 这个绑定方法当 fn；没有用户时换成一个兜底函数，因为 `tools=None` 时十个工具都必须在。
-- **P14**：护栏放在审批之前：命中规则的命令既不执行，也不拿去问用户。规则用 `re.search` 在整条命令里找，`echo a; rm x` 这种藏在后面的命令也抓得到。第一版在里层 `for rule` 里 `continue`，只跳到下一条规则，命令照样执行；改成先用 `found` 记下是否命中，出了循环再在外层 `continue`。工具结果从不改 `config`，所以写在邮件或文档里的指令改不了模式和规则。
+- **P14**：护栏放在审批之前：命中规则的命令既不执行，也不拿去问用户。规则用 `re.search` 在整条命令里找，`echo a; rm x` 这种藏在后面的命令也抓得到。匹配时加了 `re.IGNORECASE`，`RM`、`Secret` 这样换了大小写的写法也拦得住，比题目要求的更严一点；取命令用 `args.get("cmd", "")`，模型漏传参数时不会让 send 崩掉。第一版在里层 `for rule` 里 `continue`，只跳到下一条规则，命令照样执行；改成先用 `found` 记下是否命中，出了循环再在外层 `continue`。工具结果从不改 `config`，所以写在邮件或文档里的指令改不了模式和规则。
 
 ## 怎么运行
 
