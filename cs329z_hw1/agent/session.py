@@ -35,14 +35,14 @@ class AgentSession:
         self.transcript = []
         # 决定这个 session 有哪些工具（P8）：
         #   tools=None    → 默认的十个 Cardinal 工具（里面已经有 ask_user / remember / recall）
-        #   tools 是列表  → 就用这些；有真人用户（config.user）才加 ask_user，
+        #   tools 是列表  → 就用这些；有真人用户（config.user）才加 ask_user（fn 直接用 user.ask 绑定方法），
         #                   有记忆目录（config.memory_dir）才加 remember 和 recall
         if tools is None:
             self.registry=ToolRegistry(cardinal_tool.cardinal_tools(config))
         else:
             tools=list(tools)
             if config.user is not None:
-                tools.append(cardinal_tool.cardinal_spec(name="ask_user", description="Ask the user a question and return their response.", fn=cardinal_tool.ask_user))
+                tools.append(cardinal_tool.cardinal_spec(name="ask_user", description="Ask the user a question and return their response.", fn=config.user.ask))
             if config.memory_dir is not None:
                 tools.append(cardinal_tool.cardinal_spec(name="remember", description="Store a fact in the agent's memory.", fn=self.store.remember))
                 tools.append(cardinal_tool.cardinal_spec(name="recall", description="Recall facts from the agent's memory based on a query.", fn=self.store.recall))
@@ -75,7 +75,7 @@ class AgentSession:
                     status="token_budget",
                     transcript=self.transcript.copy(),
                 )
-            # 1.5 调用模型前检查上下文大小（P11）：超了就压缩 self.message（transcript 不动）。
+            # 1.1 调用模型前检查上下文大小（P11）：超了就压缩 self.message（transcript 不动）。
             #      压缩完还超（理论上不该发生）就停下，绝不发一条超预算的消息
             if tokens.count_message_tokens(self.message) > self.config.context_budget:
                 self.compact_context()
@@ -85,6 +85,13 @@ class AgentSession:
                         status="token_budget",
                         transcript=self.transcript.copy(),
                     )
+            # 1.2 插话（P13）：每次调用模型前问一次用户有没有中途发来的话（没有就是 None）。
+            #      有就当成一条 user 消息同时记进 transcript 和 message，这一轮的模型就能看到
+            if self.config.user is not None:
+                steering_message = self.config.user.pending_message()
+                if steering_message is not None:
+                    self.message.append({"role": "user", "content": steering_message})
+                    self.transcript.append({"type": "user", "content": steering_message})
             # 2. 调用模型。只接住 OutputTruncated（回复被截断，算一次格式错误）；
             #    其他异常是真正的故障，不接住，让它抛给调用方。
             try:
@@ -132,6 +139,32 @@ class AgentSession:
                 self.transcript.append(
                     {"type": "tool_call", "name": tool_call.name, "args": tool_call.args}
                 )
+                # 6.1 审批（P13）：执行前要不要先问用户，四个条件都满足才问：
+                #   - 调用合法（validate 返回 None）：不合法的执行不了，不用打扰用户，交给下面 execute
+                #     报 invalid_args / unknown_tool；放在最前面，名字不存在时后面查字典就不会 KeyError
+                #   - confirm 模式：auto 模式一次都不问（set_mode 改的就是 config.mode）
+                #   - 工具会改东西（read_only=False）：只读工具不问，ask_user 也因此不需要审批
+                #   - 有用户可以问
+                # tool_call 事件已经在上面记了：被拒绝的调用也是 assistant → tool_call → tool_result
+                if self.registry.validate(tool_call.name, tool_call.args) is None and self.config.mode == "confirm" and self.registry.tool[tool_call.name].read_only is False and self.config.user is not None:
+                    approval = self.config.user.approve(parsed_response.tool_call)
+                    # 用户拒绝：工具不执行。"denied" 不是 registry 给的状态，是这里自己记的；
+                    # 理由要放进 content，也要告诉模型，然后 continue 让模型接着想别的办法
+                    if not approval.approved:
+                        self.transcript.append(
+                            {"type": "tool_result", 
+                             "name": parsed_response.tool_call.name,
+                             "status": "denied",
+                             "content": f"User denied tool call: {approval.reason}"
+                             }
+                        )
+                        self.message.append(
+                            {"role": "user", 
+                             "content": f"User denied tool call: {approval.reason}. Please try again."
+                             }
+                        ) 
+                        continue
+                
                 tool_result = self.registry.execute(tool_call.name, tool_call.args)
                 # 工具结果放进 message 之前先截断（P11）：单条结果最多占 context_budget 的 1/5，
                 # 保留开头和结尾、去掉中间。否则一条结果就可能比整个预算还大，而它是最新的一条，

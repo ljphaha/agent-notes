@@ -8,17 +8,18 @@
   search_docs, read_doc                               P9 已完成：包一层 doc_tool，补上共用的文档索引
   run_terminal                                        P10 已完成：在 terminal.py 里用 make_run_terminal(config) 造
   remember, recall                                    P12 已完成：在 cardinal_tools(config) 里用 MemoryStore(memory_dir) 的方法
-  ask_user                                            P13，现在是空壳（raise NotImplementedError）
+  ask_user                                            P13 已完成：有用户就用 config.user.ask，没有用户用下面的兜底函数
   search_emails, read_email, email_qa, daily_digest   用 Part 1 的代码包一层，现在是空壳
 
 模型没给、工具又需要的东西，有两种补法：
   所有 session 都一样的（文档索引）→ 模块级变量 + 懒加载，大家共用一份
-  每个 session 不同的（工作区、超时、记忆目录）→ 在 cardinal_tools(config) 里现造：
-      run_terminal 用闭包，remember / recall 用 MemoryStore 对象的绑定方法
+  每个 session 不同的（工作区、超时、记忆目录、用户）→ 在 cardinal_tools(config) 里现造：
+      run_terminal 用闭包，remember / recall 用 MemoryStore 对象的绑定方法，
+      ask_user 用 config.user 对象的绑定方法 ask
 """
 
 from cs329z_hw1.cardinal import cardinal_spec
-from cs329z_hw1.agent import doc_tool,terminal,memory,session
+from cs329z_hw1.agent import doc_tool,terminal,memory
 from cs329z_hw1 import data
 
 # 文档索引：search_docs 和 read_doc 共用一份。
@@ -54,6 +55,9 @@ def read_doc(doc_id: str, start_line: int = 1) -> dict:
     return doc_tool.run_read_doc(get_docs_index(), doc_id, start_line)
 
 def ask_user(question: str) -> str:
+    # 兜底：config.user 是 None（没有真人用户）时 ask_user 用这个函数。
+    # 不能直接不登记 ask_user：tools=None 时十个工具都要在（P8 的测试）。
+    # raise → registry 判 tool_error，模型知道这次没问成
     raise NotImplementedError
 
 
@@ -62,7 +66,7 @@ def ask_user(question: str) -> str:
 def cardinal_tools(config) -> list:
     """返回十个 ToolSpec 的列表，AgentSession 在 tools=None 时用它。
 
-    config 是这个 session 的设置，传给需要它的工具（run_terminal 和 remember / recall）。
+    config 是这个 session 的设置，传给需要它的工具（run_terminal、remember / recall、ask_user）。
 
     cardinal_spec(名字, 描述, 函数) 造一个 ToolSpec：schema 和 read_only 来自 cardinal.py，
     描述是给模型看的（决定它什么时候调用哪个工具），函数传本身、不加括号。
@@ -121,6 +125,7 @@ def cardinal_tools(config) -> list:
     tools.append(cardinal_spec(
         name="ask_user",
         description="Ask the user a question and return their response.",
-        fn=ask_user,
+        # config.user.ask 是绑定方法，参数正好也叫 question，直接当 fn；没有用户就用兜底函数
+        fn=config.user.ask if config.user is not None else ask_user
     ))
     return tools
