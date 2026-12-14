@@ -21,9 +21,10 @@
 | P11 compaction | 每次调用模型前，把发给模型的消息压到 `context_budget` 以内，transcript 不动：先把旧的工具结果换成占位，再把旧的 assistant 回复换成占位，最后才用 `aux_lm` 写摘要；单条工具结果进入对话前先截断 | [`session.py`](cs329z_hw1/agent/session.py) | 确定性 6/6；live 通过（4000 token 预算、12 轮对话后仍记得用户的两个约束，最大一次调用 3998 token） |
 | P12 memory | 跨 session 的记忆：`remember` 把事实追加到 `memory_dir/memory.txt`，`recall` 按词搜索；新 session 开始时把全部事实放进 system prompt | [`memory.py`](cs329z_hw1/agent/memory.py) | 确定性 7/7；live 3/3 组（要求 ≥ 2） |
 | P13 interactive | 让真人用户参与：confirm 模式下会改东西的工具先经用户审批，被拒绝记 `denied`；每次调用模型前收用户插话；`ask_user` 向用户提问 | [`session.py`](cs329z_hw1/agent/session.py)、[`cardinal_tool.py`](cs329z_hw1/agent/cardinal_tool.py) | 确定性 15/15（无 live 测试） |
-| P14–P15 | Part 2 的其余部分：防护、模拟用户评测 | | 未开始 |
+| P14 guardrails | 防护规则：`run_terminal` 的命令命中 `deny_rules` 里任意一条正则就不执行，auto / confirm 模式都拦，记 `denied`，不问用户；工具结果改不了模式和规则 | [`session.py`](cs329z_hw1/agent/session.py) | 确定性 10/10；live 未跑 |
+| P15 | Part 2 的其余部分：模拟用户评测 | | 未开始 |
 
-P1 到 P13 的确定性测试共 276 个，全部通过。测试只通过 [`adapters.py`](cs329z_hw1/adapters.py) 调用上面这些代码。live 测试用的是评分模型 `openai/gpt-6-luna`（经 OpenRouter）。
+P1 到 P14 的确定性测试共 286 个，全部通过。测试只通过 [`adapters.py`](cs329z_hw1/adapters.py) 调用上面这些代码。live 测试用的是评分模型 `openai/gpt-6-luna`（经 OpenRouter）。
 
 ## 设计要点
 
@@ -40,13 +41,14 @@ P1 到 P13 的确定性测试共 276 个，全部通过。测试只通过 [`adap
 - **P11**：用户自己说的话从不压缩，它们很短，又带着用户的约束。工具结果在放进对话之前就截断，否则一条结果就可能比整个预算还大，而最新的结果在下一次调用里必须原样出现，压缩时动不了它；transcript 里记的也是截断后的那份，和模型看到的一致。
 - **P12**：记忆目录每个 session 不同，所以用 `MemoryStore(memory_dir)` 对象装着目录，把它的绑定方法 `store.remember` / `store.recall` 注册成工具，registry 只传 `fact` 或 `query`；这和 P10 的闭包是同一个思路。一开始把目录写死成相对路径 `memory`，结果所有 session 共用一个文件，不同目录的 session 也看到了别人的事实。新 session 开始时，把全部事实接在 system prompt 后面，模型不用自己想起来去 `recall`。
 - **P13**：只有四个条件都满足才问用户：调用合法、confirm 模式、工具 `read_only=False`、有用户。合法性检查放最前面：参数不对的调用本来就执行不了，不该用掉用户的一次审批，名字不存在时也不会在查 `read_only` 时 KeyError。tool_call 事件在审批之前记，被拒绝的调用也留下 assistant → tool_call → tool_result 的完整记录；`denied` 是 session 自己记的状态，registry 不会给。`ask_user` 直接用 `config.user.ask` 这个绑定方法当 fn；没有用户时换成一个兜底函数，因为 `tools=None` 时十个工具都必须在。
+- **P14**：护栏放在审批之前：命中规则的命令既不执行，也不拿去问用户。规则用 `re.search` 在整条命令里找，`echo a; rm x` 这种藏在后面的命令也抓得到。第一版在里层 `for rule` 里 `continue`，只跳到下一条规则，命令照样执行；改成先用 `found` 记下是否命中，出了循环再在外层 `continue`。工具结果从不改 `config`，所以写在邮件或文档里的指令改不了模式和规则。
 
 ## 怎么运行
 
 ```sh
 cp .env.example .env               # 填入 OPENROUTER_API_KEY
 uv run python data/download.py     # 解压邮件数据
-uv run pytest tests/test_priority.py tests/test_daily_digest.py tests/test_bm25.py tests/test_email_qa.py tests/test_tool_registry.py tests/test_tool_protocol.py tests/test_agent_loop.py tests/test_cardinal.py tests/test_search_docs.py tests/test_terminal.py tests/test_compaction.py tests/test_memory.py tests/test_interactive.py   # 确定性测试，不花钱
+uv run pytest tests/test_priority.py tests/test_daily_digest.py tests/test_bm25.py tests/test_email_qa.py tests/test_tool_registry.py tests/test_tool_protocol.py tests/test_agent_loop.py tests/test_cardinal.py tests/test_search_docs.py tests/test_terminal.py tests/test_compaction.py tests/test_memory.py tests/test_interactive.py tests/test_guardrails.py   # 确定性测试，不花钱
 uv run pytest tests/test_priority.py tests/test_daily_digest.py tests/test_email_qa.py tests/test_tool_protocol.py tests/test_search_docs.py tests/test_terminal.py tests/test_compaction.py tests/test_memory.py -m live -s   # live 测试，会调用模型
 ```
 
