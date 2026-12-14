@@ -149,7 +149,7 @@ class AgentSession:
                 found=False
                 if tool_call.name == "run_terminal":
                     for rule in self.config.deny_rules:
-                        if re.search(rule, tool_call.args["cmd"]):
+                        if re.search(rule, tool_call.args.get("cmd", ""), re.IGNORECASE):
                             found=True
                             break   # 命中一条就够了，不用再看剩下的规则
                 # 命中：和 P13 被拒绝一样记 status="denied"（registry 不会给这个状态），
