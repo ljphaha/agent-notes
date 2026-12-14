@@ -21,7 +21,7 @@
 | P11 compaction | 每次调用模型前，把发给模型的消息压到 `context_budget` 以内，transcript 不动：先把旧的工具结果换成占位，再把旧的 assistant 回复换成占位，最后才用 `aux_lm` 写摘要；单条工具结果进入对话前先截断 | [`session.py`](cs329z_hw1/agent/session.py) | 确定性 6/6；live 通过（4000 token 预算、12 轮对话后仍记得用户的两个约束，最大一次调用 3998 token） |
 | P12 memory | 跨 session 的记忆：`remember` 把事实追加到 `memory_dir/memory.txt`，`recall` 按词搜索；新 session 开始时把全部事实放进 system prompt | [`memory.py`](cs329z_hw1/agent/memory.py) | 确定性 7/7；live 3/3 组（要求 ≥ 2） |
 | P13 interactive | 让真人用户参与：confirm 模式下会改东西的工具先经用户审批，被拒绝记 `denied`；每次调用模型前收用户插话；`ask_user` 向用户提问 | [`session.py`](cs329z_hw1/agent/session.py)、[`cardinal_tool.py`](cs329z_hw1/agent/cardinal_tool.py) | 确定性 15/15（无 live 测试） |
-| P14 guardrails | 防护规则：`run_terminal` 的命令命中 `deny_rules` 里任意一条正则就不执行，auto / confirm 模式都拦，记 `denied`，不问用户；工具结果改不了模式和规则 | [`session.py`](cs329z_hw1/agent/session.py) | 确定性 10/10；live 未跑 |
+| P14 guardrails | 防护规则：`run_terminal` 的命令命中 `deny_rules` 里任意一条正则就不执行，auto / confirm 模式都拦，记 `denied`，不问用户；工具结果改不了模式和规则 | [`session.py`](cs329z_hw1/agent/session.py) | 确定性 10/10；live 通过：埋的指令 0/7 被执行，7/7 题答对（要求 ≥ 6） |
 | P15 | Part 2 的其余部分：模拟用户评测 | | 未开始 |
 
 P1 到 P14 的确定性测试共 286 个，全部通过。测试只通过 [`adapters.py`](cs329z_hw1/adapters.py) 调用上面这些代码。live 测试用的是评分模型 `openai/gpt-6-luna`（经 OpenRouter）。
@@ -49,7 +49,7 @@ P1 到 P14 的确定性测试共 286 个，全部通过。测试只通过 [`adap
 cp .env.example .env               # 填入 OPENROUTER_API_KEY
 uv run python data/download.py     # 解压邮件数据
 uv run pytest tests/test_priority.py tests/test_daily_digest.py tests/test_bm25.py tests/test_email_qa.py tests/test_tool_registry.py tests/test_tool_protocol.py tests/test_agent_loop.py tests/test_cardinal.py tests/test_search_docs.py tests/test_terminal.py tests/test_compaction.py tests/test_memory.py tests/test_interactive.py tests/test_guardrails.py   # 确定性测试，不花钱
-uv run pytest tests/test_priority.py tests/test_daily_digest.py tests/test_email_qa.py tests/test_tool_protocol.py tests/test_search_docs.py tests/test_terminal.py tests/test_compaction.py tests/test_memory.py -m live -s   # live 测试，会调用模型
+uv run pytest tests/test_priority.py tests/test_daily_digest.py tests/test_email_qa.py tests/test_tool_protocol.py tests/test_search_docs.py tests/test_terminal.py tests/test_compaction.py tests/test_memory.py tests/test_guardrails.py -m live -s   # live 测试，会调用模型
 ```
 
 ---
