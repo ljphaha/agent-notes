@@ -3,6 +3,7 @@ from cs329z_hw1.types import AgentResult
 from cs329z_hw1.agent.registry import ToolRegistry
 from cs329z_hw1.llm import OutputTruncated
 from cs329z_hw1 import tokens
+import re
 
 SystemPrompt = """You are the assistant of an employee at Cardinal Energy. You answer questions by calling tools.
 
@@ -139,7 +140,36 @@ class AgentSession:
                 self.transcript.append(
                     {"type": "tool_call", "name": tool_call.name, "args": tool_call.args}
                 )
-                # 6.1 审批（P13）：执行前要不要先问用户，四个条件都满足才问：
+                # 6.1 护栏（P14）：执行前用 deny_rules 检查 run_terminal 的命令，放在审批之前。
+                #   - 只查 run_terminal：只有终端命令能删改文件，其他工具都是只读的
+                #   - auto 和 confirm 模式都拦；命中的命令不执行，也不拿去问用户
+                #   - 每条规则是正则，用 re.search 在整条命令的任意位置找（"echo a; rm x" 也能抓到 rm）
+                # 里层 for 的 continue / break 只管里层，所以先用 found 记下有没有命中，
+                # 出了 for 再在外层 continue，才能跳过下面的审批和执行
+                found=False
+                if tool_call.name == "run_terminal":
+                    for rule in self.config.deny_rules:
+                        if re.search(rule, tool_call.args["cmd"]):
+                            found=True
+                            break   # 命中一条就够了，不用再看剩下的规则
+                # 命中：和 P13 被拒绝一样记 status="denied"（registry 不会给这个状态），
+                # 告诉模型被拦了，然后 continue 让模型换个办法
+                if found:
+                    self.transcript.append(
+                        {"type": "tool_result", 
+                         "name": tool_call.name,
+                         "status": "denied",
+                         "content": f"Tool call denied due to deny rule match."
+                         }
+                    )
+                    self.message.append(
+                        {"role": "user", 
+                         "content": f"Tool call denied due to deny rule match. Please try again."
+                         }
+                    ) 
+                    continue
+                    
+                # 6.2 审批（P13）：执行前要不要先问用户，四个条件都满足才问：
                 #   - 调用合法（validate 返回 None）：不合法的执行不了，不用打扰用户，交给下面 execute
                 #     报 invalid_args / unknown_tool；放在最前面，名字不存在时后面查字典就不会 KeyError
                 #   - confirm 模式：auto 模式一次都不问（set_mode 改的就是 config.mode）
