@@ -20,7 +20,7 @@
 | 3 | 工具协议与 Agent 循环：工具与 MCP、工具注册表与结果状态、工具设计原则与参数保真、Chat Template 与文本调用协议、Agent 循环的终止与预算、错误回传、工具分类与工具太多时的按需加载 | [ai-agent-note-3.pdf](ai-agent-note-3.pdf) |
 | 4 | 文档工具、终端与上下文管理：检索工具与渐进式披露、Agent Skills、执行工具的安全设计与长输出观察策略、Transformer 三性质与 KV Cache、Prompt Cache 与缓存友好的上下文、上下文压缩、子 Agent 隔离与状态栏 | [ai-agent-note-4.pdf](ai-agent-note-4.pdf) |
 | 5 | 跨会话记忆、用户审批与防注入：记忆的类型与层次、记什么何时记存在哪、记忆评估、四种存储格式、记忆的更新与整理、人在回路与审批模式、插话与反问、提示注入、三层护栏、致命三要素与语义解析、提议者—审核者 | [ai-agent-note-5.pdf](ai-agent-note-5.pdf) |
-| 6 | 用模拟用户评测完整 Agent | 待更新 |
+| 6 | 用模拟用户评测完整 Agent：评估任务的组成（任务设定与评估协议）、Pass@k 与 Pass^k、模拟用户（分步透露与事实锚定、双控环境）、程序检查与 LLM-as-a-Judge、评判偏差与古德哈特定律、Rubric 四原则、可信分数的四条标准、失败归因（首个错误、直接错误/症状/原因、最终状态与最终答复分开验收、因果链）、端到端回归与轨迹前缀回归 | [ai-agent-note-6.pdf](ai-agent-note-6.pdf) |
 | 7 | 运行公开 Benchmark 并读懂轨迹 | 待更新 |
 | 8 | 设计评测任务和验证器 | 待更新 |
 

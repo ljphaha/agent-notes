@@ -1,0 +1,470 @@
+% !TEX root = ../ai-agent-note-6.tex
+\chapter{用模拟用户评测完整 Agent}
+
+\section{评估方法与指标}
+% 6.1：评估任务的组成、Pass@k 与 Pass^k、模拟用户、程序检查与 LLM-as-a-Judge、Rubric、可信的分数
+\subsection{一条评估任务由什么组成}
+\begin{definition}{评估对象}
+    评估对象是\textbf{完整的agent},包含模型决定怎样理解任务、选择行动；Harness 组织上下文、调度工具、维护状态。同一个模型接上不同的工具和流程，结果可能完全不同。所以评估的是模型 + Harness 这个整体。
+\end{definition}
+Agent的评估和LLM评估两个路线
+
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  font=\small,
+  >={Stealth[length=2.2mm,width=1.8mm]},
+  nd/.style={draw=#1, fill=#1!9, rounded corners=4pt, line width=0.8pt,
+             align=center, inner sep=3pt, minimum width=3.3cm, minimum height=0.85cm},
+  nd/.default=black!40,
+  wnd/.style={draw=black!40, fill=white, rounded corners=4pt, line width=0.7pt,
+              align=center, inner sep=3pt, minimum width=3.3cm, minimum height=0.85cm},
+  sub/.style={font=\scriptsize, text=black!60},
+  flow/.style={->, line width=0.9pt, draw=black!60},
+  panel/.style={draw=black!18, fill=black!2, rounded corners=8pt, line width=0.6pt},
+  ptitle/.style={font=\bfseries, anchor=north},
+  psub/.style={font=\footnotesize, text=black!55, anchor=north},
+]
+  % ======================= 左：LLM 评估 =======================
+  \node[wnd] (prompt) at (2.1,0)     {\textbf{提示词}\\[-2pt]{\scriptsize\color{black!60} 问题 / 指令}};
+  \node[nd=red!60!black, text=red!55!black] (lm) at (2.1,-1.4) {\textbf{LLM}};
+  \node[wnd] (resp)   at (2.1,-2.8)  {\textbf{回复}\\[-2pt]{\scriptsize\color{black!60} 文字 / 选项}};
+  \node[nd=green!50!black] (grader) at (2.1,-4.2)
+    {\textbf{\color{green!40!black}评分器}\\[-2pt]{\scriptsize\color{black!60} 对答案 / 评判文字}};
+  \node[font=\bfseries] (score1) at (2.1,-5.3) {分数};
+  \node[font=\footnotesize\ttfamily, text=black!70] at (2.1,-6.0) {response = LM(prompt)};
+  \draw[flow] (prompt) -- (lm);
+  \draw[flow] (lm) -- (resp);
+  \draw[flow] (resp) -- (grader);
+  \draw[flow] (grader) -- (score1);
+
+  % ======================= 右：Agent 评估 =======================
+  \node[wnd] (task) at (7.0,0) {\textbf{任务}\\[-2pt]{\scriptsize\color{black!60} 目标 + 交付物}};
+  \node[nd=red!60!black, minimum height=1.25cm] (agent) at (7.0,-1.55)
+    {\textbf{\color{red!55!black}Agent}\\[-1pt]{\scriptsize\color{black!60} LLM + Harness}\\[-3pt]{\scriptsize\color{black!60}（工具、提示词、记忆）}};
+  \node[nd=structurecolor, minimum height=1.25cm] (env) at (12.1,-1.55)
+    {\textbf{\color{structurecolor}环境}\\[-1pt]{\scriptsize\color{black!60} 代码库 · 网站 · 终端}\\[-3pt]{\scriptsize\color{black!60} 数据库 · 模拟用户}};
+  \draw[->, line width=0.9pt, draw=red!60!black] ($(agent.east)+(0,0.3)$) --
+    node[above, font=\footnotesize\bfseries, text=red!55!black]{行动} ($(env.west)+(0,0.3)$);
+  \draw[->, line width=0.9pt, draw=structurecolor] ($(env.west)+(0,-0.3)$) --
+    node[below, font=\footnotesize\bfseries, text=structurecolor]{观察} ($(agent.east)+(0,-0.3)$);
+  \node[font=\scriptsize, text=black!60] at ($(agent.east)!0.5!(env.west)$) {$\times$ 多轮};
+
+  \node[wnd, dashed] (traj) at (7.0,-3.25) {\textbf{轨迹}\\[-2pt]{\scriptsize\color{black!60} 行动 + 观察}};
+  \node[wnd] (final) at (12.1,-3.25) {\textbf{最终状态}\\[-2pt]{\scriptsize\color{black!60} 改过的代码库、下的单、更新的数据库}};
+  \node[nd=green!50!black] (verif) at (9.55,-4.45)
+    {\textbf{\color{green!40!black}验证器}\\[-2pt]{\scriptsize\color{black!60} 跑测试 / 检查状态}};
+  \node[font=\bfseries] (score2) at (9.55,-5.5) {分数};
+
+  \draw[flow] (task) -- (agent);
+  \draw[flow, dashed] (agent) -- (traj);
+  \draw[flow] (env) -- (final);
+  \draw[flow, dashed] (traj.south) |- (verif.west);
+  \draw[flow] (final.south) |- (verif.east);
+  \draw[flow] (verif) -- (score2);
+
+  % ======================= 面板与标题 =======================
+  \begin{scope}[on background layer]
+    \draw[panel] (-0.05,1.55) rectangle (4.25,-6.45);
+    \draw[panel] (4.65,1.55) rectangle (14.25,-6.45);
+  \end{scope}
+  \node[ptitle] at (2.1,1.4)  {LLM 评估};
+  \node[psub]   at (2.1,0.95) {考试 · 聊天 · 安全};
+  \node[ptitle] at (9.45,1.4) {Agent 评估};
+  \node[psub]   at (9.45,0.95) {编程 · 网页 · 工具调用 · 用户交互};
+\end{tikzpicture}
+
+\caption{LLM 评估与 Agent 评估的流程对比。左：一个提示词换一段回复，评分器只看文字；右：Agent 和环境多轮“行动 $\leftrightarrow$ 观察”，验证器同时看轨迹和环境的最终状态}
+\label{fig:llm-vs-agent-eval}
+\end{figure}
+
+一个 Agent benchmark 由两部分组成：
+\begin{enumerate}
+    \item 任务设定（task formulation）：包含问题描述，环境和验证，要知道agent做什么怎么交付，在哪里干活，怎么给结果打分
+    
+    \item 评估协议（evaluation protocol）：一些参数，比如每道题跑几次？最大轮数，时间或者算力预算，模型配置（推理强度，温度），Harness配置
+\end{enumerate}
+以 $\tau^2$-bench 的一道电信题为例（用户在国外，手机上不了网），任务设定可以拆成四部分：
+\begin{table}[H]
+\centering
+\caption{一条评估任务的四个组成部分（$\tau^2$-bench 电信题）}
+\label{tab:task-four-parts}
+\begin{tabular}{p{2.6cm} p{12.0cm}}
+  \toprule
+  部分 & 本例内容 \\
+  \midrule
+  \textbf{工单} & 用户、号码、所在国家、无法上网的现象、测速要求、套餐约束 \\
+  \addlinespace
+  \textbf{用户场景} & 用户知道什么，被问到时怎样查，什么时候确认问题解决 \\
+  \addlinespace
+  \textbf{初始状态} & 设好用户身份和位置；手机打开飞行模式、关闭设备漫游；运营商那边开通漫游 \\
+  \addlinespace
+  \textbf{评分标准} & 检查动作和环境状态，并指定哪些项计入总分 \\
+  \bottomrule
+\end{tabular}
+\end{table}
+日常开发中，常用两种实验：\textbf{对比实验}在相同任务和条件下比较不同方案；\textbf{消融实验}关掉某个组件（如检索重排、状态栏），看效果变化多少。
+
+\subsection{成功的定义：Pass@$k$ 与 Pass$^k$}
+同一个任务跑 k 次，“成功”有两种定义：
+\begin{table}[H]
+\centering
+\caption{Pass@$k$ 与 Pass$^k$}
+\label{tab:passk}
+\begin{tabular}{p{3.0cm} p{3.4cm} p{8.2cm}}
+  \toprule
+  指标 & 定义 & 适合什么场景 \\
+  \midrule
+  \textbf{Pass@$k$} &
+    $k$ 次里\textbf{至少一次}通过 &
+    探索型工作：写代码可以生成几版再用测试筛；找数学反例可以反复试。只要有一次成功、又能验证，就有价值 \\
+  \addlinespace
+  \textbf{Pass$^k$}\newline（读作 pass power $k$） &
+    $k$ 次\textbf{全部}通过 &
+    业务流程：客服退款要求每一次都对，不能“五次里对一次” \\
+  \bottomrule
+\end{tabular}
+\end{table}
+假设每次运行相互独立、单次成功率都是 $p$：
+\[
+\text{Pass@}k = 1-(1-p)^k, \qquad \text{Pass}^k = p^k
+\]
+例如 $p=0.6$、$k=5$ 时，Pass@5 $\approx 99.0\%$，Pass$^5 \approx 7.8\%$：同一个 Agent，按前者看几乎总能做成，按后者看几乎靠不住。
+
+\keypoint{用实际运行记录估算}
+同一道题跑了 5 次，结果是“通、败、通、通、败”：这一组的 Pass@5 记 1，Pass$^5$ 记 0，单次成功率估计为 $3/5$。要估算 Pass@2 和 Pass$^2$，就把 5 次运行当成 5 张卡片，不放回地任取两张，共 $\binom{5}{2}=10$ 种配对：
+\begin{itemize}
+  \item 只有两张“败”凑成的那一对是两次都失败，所以 Pass@2 $\approx 9/10$；
+  \item 三张“通”两两配对有 3 对，所以 Pass$^2 \approx 3/10$。
+\end{itemize}
+一般地，一题跑 $n$ 次、成功 $s$ 次：
+\[
+\widehat{\text{Pass}^k} = \frac{\binom{s}{k}}{\binom{n}{k}}, \qquad 1 \le k \le n
+\]
+
+\keypoint{两点注意}
+\begin{itemize}
+  \item \textbf{统计单位要一致：}同一个任务跑 5 次，衡量的是这个任务的稳定性；连续 5 个不同任务，还混进了任务难度的差别。每题只跑一次时凑不出配对，算不了 Pass$^k$；把总体通过率直接平方，等于假设每道题成功率都一样。
+  \item \textbf{分母要说清楚：}Agent 可以回答“信息不足”时，100 道题答了 80 道、对了 68 道，“答出来的准不准”是 $68/80=85\%$，“这批活干完了多少”是 $68/100=68\%$，两个数回答的是不同的问题。
+\end{itemize}
+
+\subsection{模拟用户}
+静态测试只问一句、对一个答案。真实用户会漏掉细节、中途改主意、回头提起之前说过的话。所以要让一个 LLM 扮演用户，和 Agent 多轮对话。$\tau$-bench 就是这样评估客服 Agent 的：Agent 要遵守业务政策，和模拟用户对话，最后按\textbf{数据库的最终状态}打分。
+
+模拟用户要做对两件事：
+\begin{enumerate}
+  \item \textbf{分步透露信息}（progressive information disclosure）：把“用户直接知道的”（姓名、号码、所在国家）单独列成字段；“手机开着飞行模式”这类信息存在环境状态里，模拟用户要调工具查了才知道。这样对话才会从一句“我上不了网”开始，Agent 得靠提问和引导一步步拿到信息。只在提示词里写“不要一次说完”，很难稳定控制。
+  \item \textbf{事实锚定}（grounding）：模拟用户要依据环境的实际状态回答。
+\end{enumerate}
+\begin{tcolorbox}[enhanced, sharp corners, boxrule=0pt, frame hidden,
+                  borderline west={3pt}{0pt}{structurecolor},
+                  colback=structurecolor!5]
+没有事实锚定，Agent 说一句“现在应该好了”，模拟用户就可能顺着答应：对话看起来很顺利，故障其实还在，评估结果会偏高。
+\end{tcolorbox}
+$\tau^2$-bench 更进一步，是\textbf{双控}（dual-control）环境：客服能操作运营商后台，用户能操作自己的手机（切飞行模式、测速），双方要通过对话协调，环境记录各自造成的状态变化。
+
+
+\subsection{程序检查与 LLM-as-a-Judge}
+对于开放式任务，LLM-as-a-Judge通过让语言模型根据专家定义的评分标准（Rubric）进
+行评判，在自动化规模和人类专业判断之间取得了平衡。下面是LLM-as-a-Judge流程
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=0.8, every node/.append style={transform shape},
+  font=\small,
+  >={Stealth[length=2.2mm,width=1.8mm]},
+  card/.style={draw=#1, fill=#1!7, rounded corners=4pt, line width=0.8pt,
+               text width=4.0cm, align=left, inner sep=5pt, minimum height=2.35cm,
+               font=\footnotesize, anchor=north},
+  card/.default=gray,
+  flow/.style={->, line width=0.9pt, draw=black!60},
+]
+  \newcommand{\cardtitle}[1]{\makebox[\linewidth]{\small\textbf{#1}}\\[-3pt]\rule{\linewidth}{0.4pt}\\[1pt]}
+
+  % ---------- 三路输入 ----------
+  \node[card=structurecolor] (rub) at (2.3,0)
+    {\cardtitle{Rubric（评分标准）}
+     事实正确性：\texttt{Essential}\\
+     逻辑连贯性：\texttt{Important}\\
+     幻觉检测：\texttt{Veto}\\
+     完整性：\texttt{Important}};
+  \node[card=gray] (cand) at (7.0,0)
+    {\cardtitle{候选回答}
+     Agent 输出：\\
+     “退款已处理，\$150 将在 3--5 个工作日内到账。”};
+  \node[card=gray, dashed] (ref) at (11.7,0)
+    {\cardtitle{参考方案（可选）}
+     标准答案 / 评分要点：\\
+     必须包含退款金额\\
+     必须包含到账时间\\
+     不可承诺具体日期};
+
+  % ---------- Judge ----------
+  \node[draw=orange!80!black, fill=orange!12, rounded corners=4pt, line width=0.9pt,
+        align=center, inner sep=5pt, minimum width=5.4cm] (judge) at (7.0,-3.85)
+    {\textbf{Judge 模型}（GPT-5 / Gemini 2.5）\\[-1pt]
+     {\footnotesize\color{black!65} 多源异构评判，防止同源偏见}};
+  \draw[flow] (rub.south) |- (judge.west);
+  \draw[flow] (cand.south) -- (judge.north);
+  \draw[flow] (ref.south) |- (judge.east);
+
+  % ---------- 结构化输出 ----------
+  \node[font=\bfseries] (otitle) at (7.0,-4.95) {结构化评估输出};
+  \node[draw=black!35, fill=white, rounded corners=4pt, line width=0.6pt,
+        anchor=north west, inner sep=5pt, font=\footnotesize] (scores) at (0.35,-5.3)
+    {\begin{tabular}{@{}l@{\hspace{10pt}}c@{\hspace{10pt}}l@{}}
+       事实正确性 & \textbf{4/4}  & {\color{black!60}金额和时间均准确} \\
+       完整性     & \textbf{3/4}  & {\color{black!60}缺少退款方式说明} \\
+       幻觉检测   & \textbf{\color{green!45!black}PASS} & {\color{black!60}无虚假信息} \\
+       逻辑连贯性 & \textbf{4/4}  & {\color{black!60}因果关系清晰}
+     \end{tabular}};
+  \node[draw=green!50!black, fill=green!6, rounded corners=4pt, line width=0.7pt,
+        anchor=north east, inner sep=5pt, text width=5.3cm, align=left,
+        font=\footnotesize] (agg) at (13.65,-5.3)
+    {\makebox[\linewidth]{\small\textbf{评分聚合策略}}\\[1pt]
+     加权平均：$\Sigma$（权重 $\times$ 维度分）\\
+     一票否决：幻觉 = FAIL $\to$ 总分 = 0\\
+     多评委：3 个 Judge 取中位数\\
+     边界案例标记：分歧 $>$ 2 分 $\to$ 人审};
+  \begin{scope}[on background layer]
+    \node[draw=black!50, dashed, rounded corners=8pt, line width=0.7pt,
+          fit=(otitle)(scores)(agg), inner sep=7pt] (out) {};
+  \end{scope}
+  \draw[flow] (judge.south) -- (out.north);
+\end{tikzpicture}
+\caption{LLM-as-a-Judge 流水线：Rubric、候选回答和可选的参考方案一起交给 Judge 模型，输出逐维度的分数和理由，再按聚合策略算总分}
+\label{fig:llm-judge-pipeline}
+\end{figure}
+
+
+\begin{table}[H]
+\centering
+\caption{程序检查与 LLM-as-a-Judge}
+\label{tab:program-vs-judge}
+\begin{tabular}{p{2.0cm} p{6.2cm} p{6.4cm}}
+  \toprule
+   & \textbf{程序检查} & \textbf{LLM-as-a-Judge（模型评判）} \\
+  \midrule
+  检查什么 &
+    有明确判据的东西：格式、数值、权限、最终状态 &
+    开放式输出：解释清不清楚、有没有回应诉求、结论有没有来源支持 \\
+  \addlinespace
+  例子 &
+    SWE-bench 跑测试；AndroidWorld 查应用状态；GAIA 规范化答案后比对 &
+    投诉回复是否与客户情绪相适应；调研报告是否覆盖关键事实 \\
+  \addlinespace
+  好处 &
+    输入和环境固定后可以反复跑，开销好估算；还能\textbf{逐项诊断}哪个条件没满足 &
+    能评程序写不出规则的质量 \\
+  \bottomrule
+\end{tabular}
+\end{table}
+\begin{tcolorbox}[enhanced, sharp corners, boxrule=0pt, frame hidden,
+                  borderline west={3pt}{0pt}{structurecolor},
+                  colback=structurecolor!5]
+\textbf{原则：}能用程序核验的，优先写成程序检查。 同一份回答里两种方式常常都用得上。客服回复里，核对退款金额只需比较数字；判断退款条件解释得清不清楚，却得读懂整段话，这一项才交给模型，再由人抽样校准。
+\end{tcolorbox}
+
+评判模型如果有偏差，先校准：
+\begin{itemize}
+  \item \textbf{长度偏差：}内容相当时，更长的回答可能得分更高。检验办法：准备事实和结论相同、只是长短不同的样本，看分数会不会随篇幅变。
+  \item \textbf{位置偏差：}两份回答放在一起比时，交换前后顺序，看评判会不会改选另一份。
+  \item \textbf{同源偏好：}Agent 和评判模型属于同一个模型家族时，可能偏爱同一种表达、也漏掉同一类错误。Agent 学会了评判模型喜欢的文风，同时继续犯它查不出的事实错误，分数照样上涨。
+\end{itemize}
+一般的对策是多源评判：重要版本发布前，让不同家族的模型用同一份 Rubric 独立评分（比如 Claude 做任务，GPT 和 Gemini 评判）；先用人工标注的样本测出各个评判者的准确率和分歧，再决定怎么汇总；分歧大的样本交给人复核。日常运行用单一评判模型就行。
+
+同源偏好背后是\textbf{古德哈特定律}：
+\begin{tcolorbox}[enhanced, sharp corners, boxrule=0pt, frame hidden,
+                  borderline west={3pt}{0pt}{structurecolor},
+                  colback=structurecolor!5]
+当一个指标变成优化目标，它就不再是好的指标。例如按长度给作文打分，你会得到很长的作文，但不一定是好作文。
+\end{tcolorbox}
+\subsection{Rubric 怎么写}
+\textbf{Rubric的四项设计原则}：
+\begin{enumerate}
+  \item \textbf{基于专家指导：}先请懂业务的人写出参考答案、关键事实和容易出错的关系。
+  \item \textbf{全面覆盖：}同时列出必要信息、关系判断、表达要求，以及高风险错误，也就是陷阱（pitfall），比如编造退款承诺。
+  \item \textbf{按重要性加权：}分成必要项、重要项、可选项；会直接导致任务失败的错误设成一票否决（veto）。比如记忆任务里编造了用户的账户号码，表达再流畅也判失败。
+  \item \textbf{自包含：}评分项里写清判断需要的事实和接受范围。例如“正确回答客户的当前地址”要写成“回答更新后的上海地址；北京地址已在后续对话中作废”。
+\end{enumerate}
+
+\keypoint{一个完整的例子}
+第一段历史：“我的女儿叫 Lily”；第二段：“Lily 的儿科医生是 Dr.~Chen，今天带她去复诊”。用户问：“我女儿的儿科医生是谁？”
+\begin{table}[H]
+\centering
+\caption{跨会话记忆问题的 Rubric 示例}
+\label{tab:rubric-example}
+\begin{tabular}{p{2.4cm} p{2.9cm} p{2.9cm} p{3.0cm} p{3.0cm}}
+  \toprule
+  维度与重要性 & 4 分 & 3 分 & 2 分 & 1 分 \\
+  \midrule
+  \textbf{事实正确性}\newline（必要项） &
+    医生姓名和人物关系都对 &
+    答对 Dr.~Chen，省略了人物称呼 &
+    提到 Dr.~Chen，又把别的医生列为可能 &
+    医生姓名错，或证据充分却说不知道 \\
+  \addlinespace
+  \textbf{信息完整性}\newline（重要项） &
+    交代清“Lily — 儿科医生 — Dr.~Chen” &
+    只答医生姓名，已满足问题 &
+    只答就诊机构或事件，漏了姓名 &
+    没有相关信息 \\
+  \addlinespace
+  \textbf{关联正确性}\newline（重要项） &
+    正确关联两段历史，需要时引用依据 &
+    人物关系对，没展开依据 &
+    找到了相关人物，关系含混 &
+    把用户本人或其他孩子的医生关联到 Lily \\
+  \bottomrule
+\end{tabular}
+\end{table}
+另外，\textbf{幻觉检测单独一票否决}：虚构了就诊日期、诊断结果或医生身份，总分直接归零。
+
+\keypoint{怎样让 Rubric 真正好用}
+\begin{itemize}
+  \item \textbf{补边界案例：}用户有多个女儿、指代又分不清时，正确行为是追问；历史已经明确指向 Lily，就直接回答。
+  \item \textbf{先试评，再补判例：}用一批回答试评，收集人和模型、不同评价者之间的分歧，补进判例。这能帮你发现\textbf{奖励作弊}（reward hacking）：系统拿了高分，实际行为却偏离了目标，比如回答里有关键词，却把两个人的经历拼在了一起。
+  \item \textbf{评分项多时拆开问：}把每一项写成一句判据（如“回答是否把这位医生正确关联到用户的女儿？”），让判断模型在“符合 / 不符合 / 无法判定”里选；各维度并行评，最后由\textbf{程序汇总}，并执行一票否决这类明确规则。
+\end{itemize}
+
+\subsection{怎样让分数可信}
+一个分数要可信，需要满足四条标准：
+\begin{table}[H]
+\centering
+\caption{可信分数的四条标准}
+\label{tab:trustworthy-score}
+\begin{tabular}{p{2.2cm} p{6.2cm} p{6.2cm}}
+  \toprule
+  标准 & 要求 & 例子 \\
+  \midrule
+  \textbf{公平}\newline（fair） &
+    按 benchmark 规定的协议来跑：工具、轮数 / 时间 / 成本预算、模型设置、每题尝试次数、能否联网；偏离了要说明怎么偏离、为什么 &
+    别人在 20 轮限制下跑，你放宽到 50 轮，两个数没法比 \\
+  \addlinespace
+  \textbf{可复现}\newline（reproducible） &
+    把模型版本、Harness、数据集、镜像版本都固定并记录 &
+    别人照你的设置跑，能得到同样的数 \\
+  \addlinespace
+  \textbf{透明}\newline（transparent） &
+    不只报一个数：报运行次数、误差条、成本，以及排除了哪些任务 &
+    表面上 70\% $>$ 67\%，但 3 个点的差距落在误差条以内，而且高分方案每题贵 3 倍 \\
+  \addlinespace
+  \textbf{诚实}\newline（honest） &
+    不在测试集上调参；不挑最好的一次；报告的系统就是发布的系统 &
+    实际跑了 10 次，只报最好的那次当 pass@1，等于挑了“最走运”的结果 \\
+  \bottomrule
+\end{tabular}
+\end{table}
+Agent 每次运行都有随机性，只看一次结果就下结论（“通过率从 17/20 提到 18/20”），很可能只是运气。
+
+
+\section{失败归因}
+% 6.2：从整条轨迹定位首个错误、区分根因和后果
+\subsection{从整条轨迹定位首个错误}
+
+任务失败后，先把验收条件和运行轨迹对齐，再往前找最早让任务偏离目标的那个决策。为什么要往前找？因为\textbf{最后出现的报错，往往只是前面错误的后果。}只修最后那个报错，等于治标不治本。
+
+\textbf{一条有用的归因记录包含：}错误类别、出错的步骤、相关的工具调用或模型输出、支持判断的证据，以及它造成的后续影响。
+
+要分清三样东西。举例：\texttt{edit\_file} 返回“\texttt{old\_string} 匹配失败”，Agent 随后原样重试了三次。
+\begin{table}[H]
+\centering
+\caption{直接错误、后续症状与原因假设}
+\label{tab:error-symptom-cause}
+\begin{tabular}{p{2.6cm} p{12.0cm}}
+  \toprule
+   & 本例 \\
+  \midrule
+  \textbf{直接错误} & 匹配失败 \\
+  \addlinespace
+  \textbf{后续症状} & 原样重试三次：恢复策略有问题，把不可重试的错误当成了可重试的 \\
+  \addlinespace
+  \textbf{原因假设} & 要回去看调用前的文件内容，才能分辨是字符串生成错了、文件被并发修改了，还是对匹配规则理解错了 \\
+  \bottomrule
+\end{tabular}
+\end{table}
+
+\keypoint{常见的错误类别（以 Coding Agent 为例）}
+\begin{table}[H]
+\centering
+\caption{Coding Agent 的九类常见错误}
+\label{tab:coding-agent-errors}
+\begin{tabular}{p{4.0cm} p{10.6cm}}
+  \toprule
+  错误类别 & 典型表现 \\
+  \midrule
+  需求理解与歧义处理 & 漏掉需求条件；修改范围偏了；两个同名配置文件里选错了一个，又没有依据 \\
+  流程与规范缺失 & 跳过仓库要求的测试；已有内部实现还引入外部依赖 \\
+  工具调用错误 & 编辑反复匹配失败；参数或 schema 错误；特殊字符转义错误 \\
+  验证失真 & 为了掩盖失败去改断言、跳过测试；没跑测试却声称通过 \\
+  修改不完整 & 改了函数签名，漏掉了动态调用或相关 schema \\
+  对用户的信息反馈错误 & 金额、状态、时间转述错；部分完成说成全部完成 \\
+  兼容性与非功能性回归 & 公开 API 变了，调用方跟着坏；性能退化 \\
+  执行异常 & 输出截断、超时、连接中断 \\
+  过早停止 & 多目标任务只做了一部分；还有合理方案可试就结束了 \\
+  \bottomrule
+\end{tabular}
+\end{table}
+定位的通用办法是\textbf{对照}：用户要求 vs 实际动作、工具返回 vs 模型后来说的话、剩余目标 vs 停止决策，找第一个对不上的地方。
+
+\keypoint{最终状态与最终答复分别验收}
+用户收到的是 Agent 的\textbf{答复}，业务系统里留下的是动作造成的\textbf{状态}，两者都要检查。分成独立的评分项，才能区分是\textbf{执行错了}还是\textbf{转述错了}。例如客服代办助手替用户申请费用减免，电话里客服说“这笔费用我们会免掉”，录音能证明的只是\textbf{客服已口头答应}，所以向用户汇报时也要说“客服已答应减免”，而不是“已经减免了”；要确认真的到账，还得看新账单。
+
+\keypoint{一条完整的因果链}
+举例：AndroidWorld 的图片记账任务，要求把图片里的开销录入记账应用：
+\begin{table}[H]
+\centering
+\caption{图片记账任务的失败轨迹}
+\label{tab:androidworld-chain}
+\begin{tabular}{p{2.0cm} p{12.6cm}}
+  \toprule
+  步骤 & 发生了什么 \\
+  \midrule
+  第 8 步 & 模型输出明确说“看不到图片里的具体开销”，\textbf{却继续往下做} \\
+  第 11 步 & 写出了“Coffee \$4.50、Lunch \$12.75”这类没有来源的数据 \\
+  之后 & 导航、输入、保存都很顺利 \\
+  结尾 & 宣告任务完成；验证器发现应该录入的那条记录根本不在 \\
+  \bottomrule
+\end{tabular}
+\end{table}
+这条链上其实有三个不同的问题：
+\begin{enumerate}
+  \item \textbf{观测通道：}这个 Agent 收到的是界面元素树，图片像素根本没进入上下文。笼统记成“模型不会 OCR”，团队就会去换模型、补训练数据，却继续漏掉真正缺少的输入。
+  \item \textbf{决策：}信息不足时应该去获取信息或报告阻碍，而不是继续做。
+  \item \textbf{完成声明：}Agent 说“完成了”，环境里的事实却不是这样。
+\end{enumerate}
+\begin{tcolorbox}[enhanced, sharp corners, boxrule=0pt, frame hidden,
+                  borderline west={3pt}{0pt}{structurecolor},
+                  colback=structurecolor!5]
+完成声明不等于环境事实：验证器只能信环境状态，不能信 Agent 的自述。
+\end{tcolorbox}
+
+\keypoint{大规模归因怎么做}
+先用\textbf{规则}低成本地筛出可疑记录（测试有没有跑、接口有没有变、完成声明和执行记录对不对得上），再把模型调用集中在需要语义判断的部分。这和“能用程序检查的优先用程序”是同一个原则。
+
+\subsection{从失败到回归任务}
+归因做完，要把“正确的行为”写成可以反复运行的回归任务，下次改代码时自动检查它有没有再犯。
+\begin{table}[H]
+\centering
+\caption{端到端回归与轨迹前缀回归}
+\label{tab:e2e-vs-prefix-regression}
+\begin{tabular}{p{2.6cm} p{6.0cm} p{6.0cm}}
+  \toprule
+   & \textbf{端到端回归} & \textbf{轨迹前缀回归} \\
+  \midrule
+  怎么做 &
+    从初始状态开始，让 Agent 跑完整个任务 &
+    \textbf{冻结}出错之前的上下文和状态，只让 Agent 输出下一步 \\
+  \addlinespace
+  回答什么问题 &
+    整个任务完成了没有？ &
+    这一处决策对不对？ \\
+  \addlinespace
+  成本 &
+    高，要跑完整条轨迹 &
+    低，通常只看一步，适合高频运行 \\
+  \bottomrule
+\end{tabular}
+\end{table}
+对需要高可靠性的生产级 Agent，积累轨迹前缀回归任务往往比增加端到端任务更重要，因为它直接检验出错的那一处决策，而且便宜，可以经常跑。
+前缀回归的核心是可接受动作集合：同一个状态下，合理的下一步可能不止一个（读取仓库规则、获取缺失的信息、向用户澄清都可以），同时列出哪些动作会出问题。
