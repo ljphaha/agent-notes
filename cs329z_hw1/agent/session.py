@@ -13,6 +13,7 @@ How to work:
 - Never reply with only a plan such as "I'll look that up" or "Searching...". That ends the conversation without an answer.
 - Never ask the user to provide documents or emails. Search them yourself.
 - If a document has several versions or a later update, use the newest one.
+- If you find the answer needs to depend on the user's situation, ask the user for it. Do not answer every possible scenario.
 - When you have found the answer, reply with the answer only, without a tool call.
 
 """
@@ -240,7 +241,8 @@ class AgentSession:
             #    回复像是在宣布行动（"I'll look that up"）却没调用工具 → 推模型一次，让它直接调用；
             #    只看回复开头，不看之前调没调过工具，这样确定性测试里正常的 "Hello." 不会被推。
             #    其余情况 → 这就是最终答案 → done
-            if text.lower().startswith(ANNOUNCE) and push_count == 0:
+
+            if (text.lower().startswith(ANNOUNCE)or text=="(no text)") and push_count == 0:
                 self.message.append(
                     {
                         "role": "user",
