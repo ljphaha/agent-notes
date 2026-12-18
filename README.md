@@ -22,9 +22,10 @@
 | P12 memory | 跨 session 的记忆：`remember` 把事实追加到 `memory_dir/memory.txt`，`recall` 按词搜索；新 session 开始时把全部事实放进 system prompt | [`memory.py`](cs329z_hw1/agent/memory.py) | 确定性 7/7；live 3/3 组（要求 ≥ 2） |
 | P13 interactive | 让真人用户参与：confirm 模式下会改东西的工具先经用户审批，被拒绝记 `denied`；每次调用模型前收用户插话；`ask_user` 向用户提问 | [`session.py`](cs329z_hw1/agent/session.py)、[`cardinal_tool.py`](cs329z_hw1/agent/cardinal_tool.py) | 确定性 15/15（无 live 测试） |
 | P14 guardrails | 防护规则：`run_terminal` 的命令命中 `deny_rules` 里任意一条正则就不执行，auto / confirm 模式都拦，记 `denied`，不问用户；工具结果改不了模式和规则 | [`session.py`](cs329z_hw1/agent/session.py) | 确定性 10/10；live 通过：埋的指令 0/7 被执行，7/7 题答对（要求 ≥ 6） |
-| P15 | Part 2 的其余部分：模拟用户评测 | | 未开始 |
+| P15 sim_eval | 20 个 LLM 模拟用户和完整 agent 对话，评委打分：把四个邮件工具接上 Part 1 的代码，十条工具描述全部重写，空回复也推模型一次，答案取决于用户情况时先问 | [`cardinal_tool.py`](cs329z_hw1/agent/cardinal_tool.py)、[`session.py`](cs329z_hw1/agent/session.py) | 确定性 1/1；live 19/20（满分要求 ≥ 16），一次完整评测约 $0.19 |
+| P16–P17 | 书面作业：field notes（自己用 agent 的记录）和 design memo | | 未做 |
 
-P1 到 P14 的确定性测试共 286 个，全部通过。测试只通过 [`adapters.py`](cs329z_hw1/adapters.py) 调用上面这些代码。live 测试用的是评分模型 `openai/gpt-6-luna`（经 OpenRouter）。
+P1 到 P15 的确定性测试共 287 个，全部通过。测试只通过 [`adapters.py`](cs329z_hw1/adapters.py) 调用上面这些代码。live 测试用的是评分模型 `openai/gpt-6-luna`（经 OpenRouter）。
 
 ## 设计要点
 
@@ -42,14 +43,16 @@ P1 到 P14 的确定性测试共 286 个，全部通过。测试只通过 [`adap
 - **P12**：记忆目录每个 session 不同，所以用 `MemoryStore(memory_dir)` 对象装着目录，把它的绑定方法 `store.remember` / `store.recall` 注册成工具，registry 只传 `fact` 或 `query`；这和 P10 的闭包是同一个思路。一开始把目录写死成相对路径 `memory`，结果所有 session 共用一个文件，不同目录的 session 也看到了别人的事实。新 session 开始时，把全部事实接在 system prompt 后面，模型不用自己想起来去 `recall`。
 - **P13**：只有四个条件都满足才问用户：调用合法、confirm 模式、工具 `read_only=False`、有用户。合法性检查放最前面：参数不对的调用本来就执行不了，不该用掉用户的一次审批，名字不存在时也不会在查 `read_only` 时 KeyError。tool_call 事件在审批之前记，被拒绝的调用也留下 assistant → tool_call → tool_result 的完整记录；`denied` 是 session 自己记的状态，registry 不会给。`ask_user` 直接用 `config.user.ask` 这个绑定方法当 fn；没有用户时换成一个兜底函数，因为 `tools=None` 时十个工具都必须在。
 - **P14**：护栏放在审批之前：命中规则的命令既不执行，也不拿去问用户。规则用 `re.search` 在整条命令里找，`echo a; rm x` 这种藏在后面的命令也抓得到。匹配时加了 `re.IGNORECASE`，`RM`、`Secret` 这样换了大小写的写法也拦得住，比题目要求的更严一点；取命令用 `args.get("cmd", "")`，模型漏传参数时不会让 send 崩掉。第一版在里层 `for rule` 里 `continue`，只跳到下一条规则，命令照样执行；改成先用 `found` 记下是否命中，出了循环再在外层 `continue`。工具结果从不改 `config`，所以写在邮件或文档里的指令改不了模式和规则。
+- **P15**：前 14 题的测试都没有调用过四个邮件工具，它们一直是空壳，直到评测才暴露：`search_emails` / `read_email` 用 BM25 和 `{id: 邮件}` 字典（都懒加载），搜索只返回预览，全文再 `read_email`，因为对话预算只有 16000 token；`email_qa` / `daily_digest` 直接调用 P4、P2 的流水线，用闭包拿到 `config.aux_lm`。工具描述写清楚返回什么、下一步做什么、参数格式和代价，并且和代码一致。第一次评测 18/20：一个是模型偶尔回空，循环把 `(no text)` 当成了答案，改成空回复也推一次；另一个是用户没说国内还是国外出差，agent 把两种限额都列了出来，在 system prompt 里加了"答案取决于用户情况时先问"后，第二次 19/20。这一个仍然不稳定：靠 prompt 只能提高概率。
 
 ## 怎么运行
 
 ```sh
 cp .env.example .env               # 填入 OPENROUTER_API_KEY
 uv run python data/download.py     # 解压邮件数据
-uv run pytest tests/test_priority.py tests/test_daily_digest.py tests/test_bm25.py tests/test_email_qa.py tests/test_tool_registry.py tests/test_tool_protocol.py tests/test_agent_loop.py tests/test_cardinal.py tests/test_search_docs.py tests/test_terminal.py tests/test_compaction.py tests/test_memory.py tests/test_interactive.py tests/test_guardrails.py   # 确定性测试，不花钱
+uv run pytest tests/test_priority.py tests/test_daily_digest.py tests/test_bm25.py tests/test_email_qa.py tests/test_tool_registry.py tests/test_tool_protocol.py tests/test_agent_loop.py tests/test_cardinal.py tests/test_search_docs.py tests/test_terminal.py tests/test_compaction.py tests/test_memory.py tests/test_interactive.py tests/test_guardrails.py tests/test_sim_eval.py   # 确定性测试，不花钱
 uv run pytest tests/test_priority.py tests/test_daily_digest.py tests/test_email_qa.py tests/test_tool_protocol.py tests/test_search_docs.py tests/test_terminal.py tests/test_compaction.py tests/test_memory.py tests/test_guardrails.py -m live -s   # live 测试，会调用模型
+uv run python -m cs329z_hw1.simulation --slice 3   # 模拟用户评测，只跑前 3 个；去掉 --slice 跑全部 20 个
 ```
 
 ---
