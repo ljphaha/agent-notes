@@ -1,19 +1,27 @@
+"""P6 protocol：模型和 agent 之间的工具调用格式。
+
+模型在回复里写 <tool_call>{"name": ..., "args": {...}}</tool_call> 来调用工具。
+这个文件负责三件事：把调用写成这种文字、从回复里把调用读出来、在 system prompt 里说明这个格式。
+"""
 import json
 from cs329z_hw1.types import ParsedResponse, ToolCall
 
 OPEN = "<tool_call>"
 CLOSE = "</tool_call>"
-DECODER = json.JSONDecoder()
+DECODER = json.JSONDecoder()   # 用它的 raw_decode 读出一个完整的 JSON 值和它结束的位置
 
 def format_tool_call(text: str, call: ToolCall) -> str:
-    # 把一次调用写成文字，格式是：text + 换行 + <tool_call>{"name": ..., "args": ...}</tool_call>
+    """把一次调用写成文字：text + 换行 + <tool_call>{"name": ..., "args": ...}</tool_call>。"""
     # text 可能是空字符串，所以最后整体 .strip()，去掉开头多出来的换行
     Text=json.dumps({"name": call.name, "args": call.args})
     Text=(text + "\n" + OPEN + Text + CLOSE).strip()
     return Text
 
 def parse_response(text: str) -> ParsedResponse:
-    # 从模型的一次回复里找出工具调用。永远不抛异常：出错时把原因放进 error 字段返回。
+    """从模型的一次回复里找出工具调用，返回 ParsedResponse(text, tool_call, error)。
+
+    永远不抛异常：格式有问题时 tool_call 是 None，原因写在 error 里，session 再告诉模型重写。
+    """
     start = text.find(OPEN)
     if start == -1:
         # 情况 A：没有 <tool_call> 标签 → 纯文字回复，没有调用，也没有出错
@@ -50,8 +58,12 @@ def parse_response(text: str) -> ParsedResponse:
     # 情况 D：正好一个完整的调用。text 保留调用前后的文字
     return ParsedResponse((before + after).strip(), ToolCall(name, args), None)
 
-#一段 prompt：列出每个工具的名字、描述和参数，再说明调用格式和规则（一次只能调用一个工具），最好附上一个例子。
 def render_tools(schemas)->str:
+    """生成 system prompt 里介绍工具的那一段。
+
+    依次是：每个工具的名字、描述和参数，调用格式，规则（必须真的写出调用、一次只能调用一个），
+    最后用第一个工具举一个调用的例子。
+    """
     lines = ["You have access to the following tools:\n"]    
     for schema in schemas:
         lines.append(f"- **{schema['name']}**: {schema['description']}")

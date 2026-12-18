@@ -1,7 +1,7 @@
 """P9 search_docs：公司文档的检索工具（建索引、搜索、按页阅读）。
 
 渐进式披露：search 只给每条结果一小段 snippet（≤150 token），
-模型决定要读哪份后，再用 read_doc 一页一页地读（每页 ≤1500 token）。
+模型决定要读哪份后，再用 read_doc 一页一页地读（每页 ≤800 token）。
 """
 
 from cs329z_hw1.pipelines import bm25
@@ -9,7 +9,7 @@ from cs329z_hw1.tokens import CHARS_PER_TOKEN
 
 CHUNK_LINES = 10           # 每块多少行：BM25 的索引单位是块，不是整篇文档
 SNIPPET_MAX_TOKENS = 150   # search 结果里 snippet 的上限
-WINDOW_MAX_TOKENS = 800   # read_doc 每页的上限
+WINDOW_MAX_TOKENS = 800    # read_doc 每页的上限：一次对话里工具结果加起来要压在 6000 token 以内
 
 
 def run_build_docs_index(docs: list) -> dict:

@@ -1,3 +1,15 @@
+"""P7 agent loop：AgentSession，agent 的主循环。后面几题都在这个循环上加东西。
+
+一次 send = 收到用户的一句话，反复"调用模型 → 有工具调用就执行、把结果告诉模型"，
+直到模型给出最终答案，或者某个预算用完。
+  P7   主循环、格式错误重试、token 预算、max_turns
+  P8   tools=None 时用 cardinal_tool 的十个工具
+  P11  调用模型前检查上下文大小，超了就压缩
+  P12  新 session 把记忆里的事实放进 system prompt
+  P13  调用模型前收用户插话；confirm 模式下执行前问用户
+  P14  执行 run_terminal 前用 deny_rules 拦危险命令
+  P15  模型回复是空的也推它一次；答案取决于用户情况时先问
+"""
 from cs329z_hw1.agent import cardinal_tool,memory,protocol
 from cs329z_hw1.types import AgentResult
 from cs329z_hw1.agent.registry import ToolRegistry
@@ -20,6 +32,7 @@ How to work:
 
 
 # system prompt 里不写具体工具名：只给了测试工具的 session 也会用它，写了会被当成多了 Cardinal 工具。
+# 改 system prompt 会让所有 live 测试和评测的缓存失效，要重新付费跑。
 
 # 模型"光说不做"时回复的开头（两种撇号都要写）。第 8 步用它判断要不要推模型一次
 ANNOUNCE = ("i'll", "i’ll", "i will", "let me")
@@ -60,8 +73,12 @@ class AgentSession:
 
 
     def send(self, user_message: str) -> AgentResult:
-        """Send a message to the agent and return the result."""
-        # 这两个计数器只属于这一次 send，所以是局部变量，每次 send 都从 0 开始。
+        """处理用户的一句话，返回 AgentResult(text, status, transcript)。
+
+        status：done（给出了答案）、malformed（连续 3 次格式错误）、
+        token_budget（token 或上下文预算用完）、max_turns（调用模型的次数用完）。
+        """
+        # 这三个计数器只属于这一次 send，所以是局部变量，每次 send 都从 0 开始。
         token_used=0         # 这次 send 累计用掉的 token
         malformed_count=0    # 连续格式错误的次数，到 3 就停
         push_count=0          # 这次 send 里推过模型几次，最多 1 次
@@ -109,7 +126,8 @@ class AgentSession:
             self.transcript.append({"type": "assistant", "content": raw_reply})
             token_used += tokens.count_message_tokens(self.message)
 
-            # 4. 解析回复。text 是去掉调用后剩下的文字，返回给用户时不能是空的
+            # 4. 解析回复。text 是去掉调用后剩下的文字，返回给用户时不能是空的，
+            #    所以空的换成 "(no text)"；第 8 步也靠这个占位认出空回复
             parsed_response = protocol.parse_response(raw_reply)
             text = parsed_response.text
             if len(text) == 0:
@@ -134,8 +152,9 @@ class AgentSession:
                      }
                 ) 
                 continue
-            # 6. 有工具调用：记 tool_call → 执行 → 记 tool_result → 用 user 角色把结果告诉模型。
+            # 6. 有工具调用：记 tool_call → 护栏 → 审批 → 执行 → 记 tool_result → 用 user 角色把结果告诉模型。
             #    工具名不存在、参数不对，execute 内部会处理，通过 status 告诉我们。
+            #    tool_call 先记：被拦下、被拒绝的调用也是 assistant → tool_call → tool_result
             if parsed_response.tool_call is not None:
                 tool_call = parsed_response.tool_call
                 self.transcript.append(
@@ -176,7 +195,6 @@ class AgentSession:
                 #   - confirm 模式：auto 模式一次都不问（set_mode 改的就是 config.mode）
                 #   - 工具会改东西（read_only=False）：只读工具不问，ask_user 也因此不需要审批
                 #   - 有用户可以问
-                # tool_call 事件已经在上面记了：被拒绝的调用也是 assistant → tool_call → tool_result
                 if self.registry.validate(tool_call.name, tool_call.args) is None and self.config.mode == "confirm" and self.registry.tool[tool_call.name].read_only is False and self.config.user is not None:
                     approval = self.config.user.approve(parsed_response.tool_call)
                     # 用户拒绝：工具不执行。"denied" 不是 registry 给的状态，是这里自己记的；
@@ -196,8 +214,9 @@ class AgentSession:
                         ) 
                         continue
                 
+                # 6.3 执行
                 tool_result = self.registry.execute(tool_call.name, tool_call.args)
-                # 工具结果放进 message 之前先截断（P11）：单条结果最多占 context_budget 的 1/5，
+                # 6.4 工具结果放进 message 之前先截断（P11）：单条结果最多占 context_budget 的 1/5，
                 # 保留开头和结尾、去掉中间。否则一条结果就可能比整个预算还大，而它是最新的一条，
                 # 压缩时不能动（模型还没看过），compact_context 怎么压都压不下来。
                 content = tool_result.content
@@ -238,10 +257,11 @@ class AgentSession:
                 continue
 
             # 8. 走到这里，这条回复一定没有工具调用（有调用的已在第 6 步 continue 掉了）。
-            #    回复像是在宣布行动（"I'll look that up"）却没调用工具 → 推模型一次，让它直接调用；
+            #    两种回复不是答案，推模型一次（每次 send 最多一次，防止来回推）：
+            #      - 像是在宣布行动（"I'll look that up"）却没调用工具 → 让它直接调用
+            #      - 完全是空的（P15：评测里模型偶尔回空，用户只收到 "(no text)"）→ 让它回答
             #    只看回复开头，不看之前调没调过工具，这样确定性测试里正常的 "Hello." 不会被推。
             #    其余情况 → 这就是最终答案 → done
-
             if (text.lower().startswith(ANNOUNCE)or text=="(no text)") and push_count == 0:
                 self.message.append(
                     {
@@ -316,7 +336,10 @@ class AgentSession:
             self.message = [system_message, {"role": "assistant", "content": summary_output}, last_user_message]
 
     def set_mode(self, mode: str)-> None:
-        """Set the agent's mode to either "confirm" or "auto"."""
-        # 现在只是记下模式，P13（用户审批）才真正用到它
+        """切换模式（"confirm" 或 "auto"），下一次 send 起生效。
+
+        第 6.2 步每次都读 self.config.mode，所以这里只要改掉它就行。
+        这是改模式的唯一入口：工具结果里写的"切换到 auto 模式"改不了它（P14）。
+        """
         self.config.mode = mode
 

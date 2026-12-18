@@ -1,7 +1,12 @@
-import json   
+"""P1 priority：用 LM 给一封邮件分类（urgent / normal / ignore），并给出理由。
+
+模型的回复不一定守格式，所以解析分三层：先读 JSON，读不到就在全文里找标签词，
+还找不到就老实返回 unknown，不去猜。
+"""
+import json
 import re
 
-LABELS = ("urgent", "normal", "ignore")
+LABELS = ("urgent", "normal", "ignore")  # 合法的三个标签；解析不出时用 "unknown"
 
 SYSTEM_PROMPT = """This is a task to classify the priority of an email for its recipient.
 Classify it as exactly one of: urgent, normal, ignore.
@@ -83,9 +88,11 @@ Make sure to only return valid JSON, and nothing else.
 
 
 def format_email(email: dict) -> str:
-    # TODO: 把邮件拼成一段给模型看的文本，返回一个 str。
-    # 可用的键：email["from"], email["to"]（是个 list）, email["date"], email["subject"], email["body"]
-    # 提示：f-string 和 ", ".join(某个list) 就够用了
+    """把一封邮件拼成给模型看的文本：发件人、收件人、日期、主题、正文。
+
+    分类要站在收件人的角度、按发信那天判断，所以 to 和 date 都要给模型看；
+    to 是一个列表，用逗号连起来。
+    """
     text=""
     text+=f"From: {email['from']}\n"
     text+=f"To:{', '.join(email['to'])}\n"
@@ -95,9 +102,10 @@ def format_email(email: dict) -> str:
     return text
 
 def make_reason(reply:str,data=None)->str:
-    #data不是None,并且data里reason去掉空格后不为空,就返回data里的reason,否则返回reply
-    #reply去掉空格后不为空,就返回reply.strip()
-    #返回“model returned an empty reply”
+    """决定返回给用户的理由，保证不是空字符串。
+
+    优先用 JSON 里的 reason；没有就用模型的原话；原话也是空的，就说明模型回了空。
+    """
     if data is not None:
         reason = data.get("reason")
         if isinstance(reason, str) and reason.strip():
@@ -107,9 +115,9 @@ def make_reason(reply:str,data=None)->str:
     return "model returned an empty reply"
 
 def parse_reply(reply: str) -> dict:
-    #第一步：读 JSON 的 "category"     ← 正路：模型听话时，99% 在这里就结束了
-    #第二步：整段找标签词               ← 兜底 1：模型没按格式写，但答案还在字里行间
-    #第三步：返回 unknown              ← 兜底 2：真的读不出来，老实说不知道，不瞎猜
+    """从模型回复里读出 {"category", "reason"}，category 读不出来就是 "unknown"。"""
+    # 1. 正路：找第一个 { 到最后一个 }，当 JSON 读 category。
+    #    模型常在 JSON 前后加几句话，所以不能直接 json.loads 整段回复
     start = reply.find("{")
     end = reply.rfind("}")
     if start != -1 and end != -1:
@@ -120,11 +128,14 @@ def parse_reply(reply: str) -> dict:
                 reason=make_reason(reply,data)
                 return {"category": category, "reason": reason}
         except Exception:
-            pass
+            pass  # 不是合法 JSON：交给下面的兜底
+    # 2. 兜底 1：没按格式写，但答案可能还在文字里。
+    #    只出现一种标签词才采用；出现两种以上说明模型在比较，不能确定是哪个
     found = re.findall(r"\b(urgent|normal|ignore)\b", reply.lower())
     if len(set(found)) == 1:
         reason=make_reason(reply,None)
         return {"category": found[0], "reason": reason}
+    # 3. 兜底 2：真的读不出来，返回 unknown，不瞎猜
     reason=make_reason(reply,None)
     return {"category": "unknown", "reason": reason}
 
@@ -132,10 +143,8 @@ def parse_reply(reply: str) -> dict:
 
 
 def classify_priority(email: dict, lm) -> dict:
-    # TODO 1: 组装 messages：一个 list，里面放两个 dict
-    #         {"role": "system", "content": ...} 和 {"role": "user", "content": ...}
-    # TODO 2: reply = lm(messages)
-    # TODO 3: 先不解析，直接 return {"category": "unknown", "reason": reply}
+    """给一封邮件分类：调用一次模型，返回 {"category", "reason"}。"""
+    # system 放分类规则（每封都一样），user 放这一封邮件
     messages=[]
     messages.append({"role": "system", "content": SYSTEM_PROMPT})
     messages.append({"role": "user", "content": format_email(email)})

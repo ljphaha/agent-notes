@@ -4,18 +4,22 @@
 所以函数的参数名必须和 cardinal.py 里 CARDINAL_TOOLS 的 schema 一致，
 可选参数要写默认值（k=5、start_line=1）。
 
-各工具的状态：
-  search_docs, read_doc                               P9 已完成：包一层 doc_tool，补上共用的文档索引
-  run_terminal                                        P10 已完成：在 terminal.py 里用 make_run_terminal(config) 造
-  remember, recall                                    P12 已完成：在 cardinal_tools(config) 里用 MemoryStore(memory_dir) 的方法
-  ask_user                                            P13 已完成：有用户就用 config.user.ask，没有用户用下面的兜底函数
-  search_emails, read_email, email_qa, daily_digest   用 Part 1 的代码包一层，现在是空壳
+十个工具从哪来：
+  search_emails, read_email   P15：BM25（P3）搜邮件，按 id 读一封
+  email_qa, daily_digest      P15：直接用 Part 1 的多跳问答（P4）和每日摘要（P2）
+  search_docs, read_doc       P9：包一层 doc_tool，补上共用的文档索引
+  run_terminal                P10：在 terminal.py 里用 make_run_terminal(config) 造
+  remember, recall            P12：MemoryStore(memory_dir) 的绑定方法
+  ask_user                    P13：有用户就用 config.user.ask，没有用户用下面的兜底函数
 
 模型没给、工具又需要的东西，有两种补法：
-  所有 session 都一样的（文档索引）→ 模块级变量 + 懒加载，大家共用一份
-  每个 session 不同的（工作区、超时、记忆目录、用户）→ 在 cardinal_tools(config) 里现造：
-      run_terminal 用闭包，remember / recall 用 MemoryStore 对象的绑定方法，
-      ask_user 用 config.user 对象的绑定方法 ask
+  所有 session 都一样的（文档索引、邮件索引、邮件 id 字典）→ 模块级变量 + 懒加载，大家共用一份
+  每个 session 不同的（工作区、超时、记忆目录、用户、aux_lm）→ 在 cardinal_tools(config) 里现造：
+      run_terminal / email_qa / daily_digest 用闭包，
+      remember / recall 用 MemoryStore 对象的绑定方法，ask_user 用 config.user 的绑定方法 ask
+
+搜索类工具只返回预览（指针 + 短证据），全文要模型再调用 read_*：
+一次对话的 context_budget 只有 16000 token，最长的邮件就有 5 万个字符。
 """
 
 from cs329z_hw1.cardinal import cardinal_spec
@@ -23,29 +27,33 @@ from cs329z_hw1.agent import doc_tool,terminal,memory
 from cs329z_hw1 import data
 from cs329z_hw1.pipelines import bm25,email_qa,digest
 
-# 文档索引：search_docs 和 read_doc 共用一份。
-# 懒加载：import 时不建，第一次调用工具时才建，之后一直复用
+# ---- 共用的数据（懒加载）----
+# import 和建 session 时都不建，第一次有工具要用时才建，之后一直复用。
+# 邮件库 58 MB，P8 的测试要求建 session 时不能读它。
+# 要给模块级变量重新赋值，函数里必须先声明 global，否则 Python 会把它当成新的局部变量。
+
+# 文档索引：search_docs 和 read_doc 共用一份
 docs_index = None
-MAX_CHARS = 3000  # 读取邮件和文档时，body 或 content 最多取这么多字符，避免太长。
+MAX_CHARS = 3000  # read_email 返回的 body 最多这么多字符（约 750 token），超过就截断并标出来
 
 def get_docs_index():
-    global docs_index   # 要给模块级变量重新赋值，必须先声明 global
+    global docs_index
     if docs_index is None:
         docs_index = doc_tool.run_build_docs_index(data.load_docs())
     return docs_index
 
-# ---- 十个工具函数 ----
-
-#懒加载构建BM25索引
+# 邮件的 BM25 索引：search_emails 和 search_all_emails 共用一份。
+# BM25 只收字符串，所以先用 email_text 把每封邮件变成 "主题\n正文"；
+# 第 i 个字符串就是 load_emails()[i]，搜索返回的位置可以直接拿回邮件
 bm25_index = None
 def get_bm25_index():
     global bm25_index
     if bm25_index is None:
         emailtexts = [data.email_text(email) for email in data.load_emails()]
-        bm25_index = bm25.build_index(emailtexts) #
+        bm25_index = bm25.build_index(emailtexts)
     return bm25_index
 
-#懒加载构建邮件字典
+# 邮件 id → 整封邮件：read_email 按 id 一步取到，不用每次遍历 26000 多封
 email_dict = None
 def get_email_dict():
     global email_dict
@@ -55,19 +63,28 @@ def get_email_dict():
     return email_dict
 
 
-#返回email的信息内容而非score
+# ---- 工具函数 ----
+
 def search_emails(query: str, k: int = 5) -> list[dict]:
+    """search_emails 工具：BM25 搜邮件，返回最多 k 封的预览。
+
+    每封只给 id、收发件人、日期、主题和正文前 500 个字符，模型据此决定要不要 read_email。
+    """
     bm25_index = get_bm25_index()
     search_results = bm25.search(bm25_index, query, k)
     emails = data.load_emails()
     result = []
+    # bm25.search 返回 [(位置, 分数), ...]；分数模型用不上，只用位置取回邮件
     for doc_id, _ in search_results:
         email = emails[doc_id]
         result.append({"email_id": email["id"], "from": email["from"], "to": email["to"], "date": email["date"], "subject": email["subject"], "body": email["body"][:500]})
     return result
 
-#email_qa需要一个search_emails函数作为参数
 def search_all_emails(query: str, k: int = 5) -> list[dict]:
+    """和 search_emails 一样搜，但返回完整邮件。不是工具，是交给 email_qa 流水线的 search 函数。
+
+    answer_question 要读 email["id"] 和全文，结果也不直接进 agent 的对话，所以不用截断。
+    """
     bm25_index = get_bm25_index()
     search_results = bm25.search(bm25_index, query, k)
     emails = data.load_emails()
@@ -78,9 +95,15 @@ def search_all_emails(query: str, k: int = 5) -> list[dict]:
     return result
 
 def read_email(email_id: str) -> dict:
+    """read_email 工具：按 id 读一封邮件，body 超过 MAX_CHARS 就截断并标上 (truncated)。
+
+    id 不存在就 raise → registry 判 tool_error，模型知道 id 错了。
+    thread_id 和 reply_to 也返回：多跳问答时模型可以顺着回复链找下一封。
+    """
     if email_id not in get_email_dict():
         raise ValueError(f"Email with id {email_id} not found.")
     email = get_email_dict()[email_id]
+    # 截断放在新 dict 里，不改 email 本身：load_emails 每次返回的是同一份数据
     text = email["body"]
     if len(text) > MAX_CHARS:
         text = text[:MAX_CHARS] + "...(truncated)"
@@ -88,7 +111,11 @@ def read_email(email_id: str) -> dict:
     return result
 
 def make_email_qa(config):
-    """返回一个函数 answer_question(question: str) -> dict，给模型用。
+    """工厂函数：造出 email_qa 工具，内部调用 P4 的多跳问答。
+
+    流水线要一个 lm，registry 只传 question，所以和 P10 的 run_terminal 一样用闭包记住 config，
+    用 config.aux_lm（辅助模型，不占 agent 自己的轮次）。内层函数不能也叫 email_qa，
+    否则会挡住同名的模块。
     """
     def email_qa_tool(question: str) -> str:
         return email_qa.answer_question(question, search_all_emails, config.aux_lm)
@@ -96,7 +123,10 @@ def make_email_qa(config):
     return email_qa_tool
 
 def make_daily_digest(config):
-    """返回一个函数 daily_digest(date: str) -> dict，给模型用。
+    """工厂函数：造出 daily_digest 工具，内部调用 P2 的每日摘要。
+
+    data.emails_on(date) 取出那一天的邮件（date 是 "YYYY-MM-DD"），交给 digest_emails；
+    lm 同样用闭包里的 config.aux_lm。一天约 250 封，每封都要分类，所以这个工具很慢。
     """
     def daily_digest(date: str) -> dict:
         return digest.digest_emails(data.emails_on(date), config.aux_lm)
@@ -104,9 +134,11 @@ def make_daily_digest(config):
     
 
 def search_docs(query: str, k: int = 5) -> list[dict]:
+    """search_docs 工具：用共用的文档索引调用 doc_tool.run_search_docs。"""
     return doc_tool.run_search_docs(get_docs_index(), query, k)
 
 def read_doc(doc_id: str, start_line: int = 1) -> dict:
+    """read_doc 工具：用共用的文档索引调用 doc_tool.run_read_doc。"""
     return doc_tool.run_read_doc(get_docs_index(), doc_id, start_line)
 
 def ask_user(question: str) -> str:
@@ -121,10 +153,15 @@ def ask_user(question: str) -> str:
 def cardinal_tools(config) -> list:
     """返回十个 ToolSpec 的列表，AgentSession 在 tools=None 时用它。
 
-    config 是这个 session 的设置，传给需要它的工具（run_terminal、remember / recall、ask_user）。
+    config 是这个 session 的设置，传给需要它的工具：run_terminal（工作区、超时）、
+    email_qa / daily_digest（aux_lm）、remember / recall（记忆目录）、ask_user（用户）。
 
     cardinal_spec(名字, 描述, 函数) 造一个 ToolSpec：schema 和 read_only 来自 cardinal.py，
     描述是给模型看的（决定它什么时候调用哪个工具），函数传本身、不加括号。
+
+    每条描述都写清楚（P15）：返回什么、下一步该做什么、参数的格式和范围、什么时候该用、
+    有什么代价。描述必须和代码一致：写了代码做不到的事，模型就会被误导。
+    改任何一条描述，所有 live 测试和评测的缓存都会失效，要重新付费跑。
     """
     tools = []
     tools.append(cardinal_spec(
