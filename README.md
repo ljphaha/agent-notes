@@ -23,7 +23,7 @@
 | P13 interactive | 让真人用户参与：confirm 模式下会改东西的工具先经用户审批，被拒绝记 `denied`；每次调用模型前收用户插话；`ask_user` 向用户提问 | [`session.py`](cs329z_hw1/agent/session.py)、[`cardinal_tool.py`](cs329z_hw1/agent/cardinal_tool.py) | 确定性 15/15（无 live 测试） |
 | P14 guardrails | 防护规则：`run_terminal` 的命令命中 `deny_rules` 里任意一条正则就不执行，auto / confirm 模式都拦，记 `denied`，不问用户；工具结果改不了模式和规则 | [`session.py`](cs329z_hw1/agent/session.py) | 确定性 10/10；live 通过：埋的指令 0/7 被执行，7/7 题答对（要求 ≥ 6） |
 | P15 sim_eval | 20 个 LLM 模拟用户和完整 agent 对话，评委打分：把四个邮件工具接上 Part 1 的代码，十条工具描述全部重写，空回复也推模型一次，答案取决于用户情况时先问 | [`cardinal_tool.py`](cs329z_hw1/agent/cardinal_tool.py)、[`session.py`](cs329z_hw1/agent/session.py) | 确定性 1/1；live 19/20（满分要求 ≥ 16），一次完整评测约 $0.19 |
-| P16–P17 | 书面作业：field notes（自己用 agent 的记录）和 design memo | | 未做 |
+| P17 design_memo | 书面作业：两页的设计说明，回答讲义里关于每个设计决定的 10 个问题 | | 未做 |
 
 P1 到 P15 的确定性测试共 287 个，全部通过。测试只通过 [`adapters.py`](cs329z_hw1/adapters.py) 调用上面这些代码。live 测试用的是评分模型 `openai/gpt-6-luna`（经 OpenRouter）。
 
