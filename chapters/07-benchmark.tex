@@ -1,0 +1,582 @@
+% !TEX root = ../ai-agent-note-7.tex
+\chapter{运行公开 Benchmark 并读懂轨迹}
+
+\section{评测任务的解剖与评估环境}
+% 7.1：评测的基本术语（task、trial、trajectory、verifier、两种 harness）、Harbor 的任务格式、评估环境的五个组成要素、Agent 环境与验证环境的隔离
+\subsection{评估任务解剖}
+评测包含七个基本术语：
+\begin{table}[H]
+\centering
+\caption{Agent 评测的基本术语}
+\label{tab:eval-terms}
+\begin{tabular}{p{4.6cm} p{10.0cm}}
+  \toprule
+  术语 & 含义 \\
+  \midrule
+  \textbf{task} & 一道题：输入固定，成功标准明确 \\
+  \addlinespace
+  \textbf{trial} & 对一道题的一次尝试 \\
+  \addlinespace
+  \textbf{benchmark} & 一组 task，合起来衡量某类能力 \\
+  \addlinespace
+  \textbf{verifier}（grader） & 给 Agent 的表现打分的逻辑 \\
+  \addlinespace
+  \textbf{trajectory}（trace / transcript） & 一次 trial 的完整记录 \\
+  \addlinespace
+  \textbf{evaluation harness} & 端到端跑评测的基础设施 \\
+  \addlinespace
+  \textbf{agent harness} & 让模型能以 Agent 身份行动的系统 \\
+  \bottomrule
+\end{tabular}
+\end{table}
+有两个概念容易混淆：
+\begin{itemize}
+    \item \textbf{task 和 trial 是一对多的关系。} 同一道题跑 5 次就是 5 个 trial，$\mathrm{Pass}^k$ 就是在同一个 task 的多个 trial 上算出来的。
+    \item \textbf{两种 harness 不是一回事。}  agent harness管的是模型怎么调工具、怎么循环。Harbor 是 evaluation harness，管的是搭环境、启动 Agent、打分、存记录，并不关心被测的是哪个 Agent。
+\end{itemize}
+一个task的框架基本可视化：
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=0.8, every node/.append style={transform shape},
+  font=\small,
+  fn/.style={font=\ttfamily\small, anchor=west, inner sep=1pt},
+  trunk/.style={draw=black!45, line width=0.6pt},
+  note/.style={font=\footnotesize, anchor=west, inner sep=2pt, text=black!80},
+  lead/.style={draw=#1, densely dotted, line width=0.6pt},
+  tag/.style={fill=#1, minimum size=5pt, inner sep=0pt},
+]
+  \def\dy{0.52}
+  % 行号 -> y 坐标
+  \foreach \i/\x/\name in {0/0.25/{my-task/}, 1/0.85/instruction.md, 2/0.85/task.toml,
+                           3/0.85/{environment/}, 4/1.55/Dockerfile, 5/0.85/{solution/},
+                           6/1.55/solve.sh, 7/1.55/\dots, 8/0.85/{tests/},
+                           9/1.55/test.sh, 10/1.55/\dots}{
+    \node[fn] (r\i) at (\x,{-\i*\dy}) {\name};
+  }
+  % 一级树干与分支
+  \draw[trunk] (0.5,-0.2) -- (0.5,{-8*\dy});
+  \foreach \i in {1,2,3,5,8}{ \draw[trunk] (0.5,{-\i*\dy}) -- (0.8,{-\i*\dy}); }
+  % 二级树干与分支
+  \draw[trunk] (1.2,{-3*\dy-0.2}) -- (1.2,{-4*\dy});
+  \draw[trunk] (1.2,{-5*\dy-0.2}) -- (1.2,{-7*\dy});
+  \draw[trunk] (1.2,{-8*\dy-0.2}) -- (1.2,{-10*\dy});
+  \foreach \i in {4,6,7,9,10}{ \draw[trunk] (1.2,{-\i*\dy}) -- (1.5,{-\i*\dy}); }
+
+  \begin{scope}[on background layer]
+    \node[draw=black!25, fill=black!3, rounded corners=6pt, line width=0.6pt,
+          fit=(r0)(r1)(r9)(r10), inner xsep=10pt, inner ysep=8pt, minimum width=4.6cm] (tree) {};
+  \end{scope}
+
+  % ---------- 注释 ----------
+  \def\nx{5.6}
+  \foreach \i/\c/\txt in {
+      1/structurecolor/{\textbf{任务说明}：用自然语言告诉 Agent 要做什么},
+      2/black!45/{\textbf{配置}：超时、资源限制、难度等元数据},
+      4/structurecolor/{\textbf{环境}：构建 Agent 工作的容器},
+      6/orange!85!black/{\textbf{参考解}：证明这道题确实做得出来},
+      9/orange!85!black/{\textbf{验证器}：Agent 结束后检查环境状态，给出分数}}{
+    \draw[lead=\c] (r\i.east) -- (\nx-0.15,{-\i*\dy});
+    \node[tag=\c] at (\nx,{-\i*\dy}) {};
+    \node[note] at (\nx+0.12,{-\i*\dy}) {\txt};
+  }
+
+  % ---------- 图例与设计目标 ----------
+  \node[font=\footnotesize, anchor=west, text=black!75] at (0.1,{-11.9*\dy})
+    {\tikz\node[tag=structurecolor]{}; Agent 能接触到\quad
+     \tikz\node[tag=orange!85!black]{}; 只在评测时使用，Agent 看不到\quad
+     \tikz\node[tag=black!45]{}; 给评测框架的配置};
+  \node[font=\footnotesize, anchor=west, text=black!75] at (0.1,{-12.9*\dy})
+    {\textbf{设计目标}：与 Agent 无关 · 容易定义 · 可移植 · 表达力强 · 任务之间互相独立};
+\end{tikzpicture}
+\caption{一个评测 task 的目录结构}
+\label{fig:task-folder}
+\end{figure}
+\subsection{评估环境}
+评估环境拆成五要素：
+\begin{table}[H]
+\centering
+\caption{评估环境的五个组成要素}
+\label{tab:eval-env-elements}
+\begin{tabular}{p{4.6cm} p{10.0cm}}
+  \toprule
+  要素 & 功能 \\
+  \midrule
+  \textbf{数据集}（Dataset） & 存放任务定义 \\
+  \addlinespace
+  \textbf{环境状态}（Environment State） & 执行中可变的信息，每轮开始前要恢复到起点 \\
+  \addlinespace
+  \textbf{工具接口}（Tools） & 决定参与者能读什么、改什么 \\
+  \addlinespace
+  \textbf{评分标准}（Rubric） & 怎么判断结果 \\
+  \addlinespace
+  \textbf{执行协议}（Interaction Protocol） & 安排发言、工具调用和终止，还有轮数等预算 \\
+  \bottomrule
+\end{tabular}
+\end{table}
+两个要点：
+\begin{itemize}
+    \item \textbf{每轮从同一个起点开始。}一轮的改动带进了下一轮，结果变了也分不清是模型变了还是数据变了。Docker 每次都用同一个镜像起新容器，正好解决这个问题。
+    \item \textbf{工具的粒度要和想测的能力对齐。}如果想测诊断和规划能力，就让 Agent 自己组合查询和操作；如果直接给一个工具，测的就变成了“它知不知道什么时候该调这个工具”。
+\end{itemize}
+接下来看一个trial的完整流程：
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=0.88, every node/.append style={transform shape},
+  >={Stealth[length=2.4mm,width=2mm]},
+  box/.style={draw=#1, fill=#1!8, rounded corners=5pt, line width=0.7pt,
+              align=center, inner sep=4pt, minimum width=3.3cm, minimum height=1.45cm},
+  wbox/.style={draw=black!22, fill=white, rounded corners=5pt, line width=0.7pt,
+               align=center, inner sep=4pt, minimum height=1.45cm},
+  flow/.style={->, line width=0.9pt, draw=black!50},
+]
+  \definecolor{agentc}{RGB}{72,60,180}
+  \definecolor{verc}{RGB}{24,110,78}
+
+  \node[wbox, minimum width=3.0cm] (task) at (1.7,0)
+    {\large Task 目录\\[1pt]{\small\color{black!65} 题面·环境·测试·解法}};
+  \node[box=agentc] (agent) at (6.25,0)
+    {{\large\color{agentc} Agent 环境}\\[1pt]{\small\color{agentc} 模型只用 bash 干活}};
+  \node[box=verc] (ver) at (10.4,0)
+    {{\large\color{verc} 验证环境}\\[1pt]{\small\color{verc} 这时才放入 tests}};
+  \node[box=verc] (rew) at (14.55,0)
+    {{\large\color{verc} Reward}\\[1pt]{\small\color{verc} 0 到 1 之间的分数}};
+
+  \draw[flow] (task) -- (agent);
+  \draw[flow] (agent) -- (ver);
+  \draw[flow] (ver) -- (rew);
+
+  \coordinate (tl) at ($(agent.north west)+(0,0.5)$);
+  \begin{scope}[on background layer]
+    \node[draw=black!22, dashed, rounded corners=8pt, line width=0.6pt,
+          fit=(agent)(rew)(tl), inner xsep=10pt, inner ysep=10pt] (trial) {};
+  \end{scope}
+  \node[anchor=north west, font=\small, text=black!65] at ($(trial.north west)+(0.25,-0.15)$) {一次 trial};
+
+  \node[wbox, minimum width=9.6cm] (rec) at (10.4,-2.85)
+    {\large Trial 记录（完整收据）\\[1pt]{\small\color{black!65} 轨迹 · 日志 · 产物 · 奖励}};
+  \draw[flow] (agent.south) -- (agent.south |- rec.north);
+  \draw[flow] (rew.south) -- (rew.south |- rec.north);
+\end{tikzpicture}
+\caption{一个 trial 的流程}
+\label{fig:trial-flow}
+\end{figure}
+每次trial可能会导致reward hacking（\textbf{奖励作弊}），一般有三种做法防止奖励作弊：
+\begin{itemize}
+    \item 锁死agent环境
+    \item 验证环境单独隔离
+    \item Agent执行的代码也要隔离
+\end{itemize}
+从 Agent 环境传到验证环境的，只有产物（artifact）。图里的关键在于：测试只存在于验证那一侧。只要 Agent 看得到测试，或者改得动测试，它就能“做题只为过测试”，而不是真把问题解决。这就是古德哈特定律：分数一旦成了目标，就不再能准确衡量能力。
+\section{三代代码评测}
+% 7.2：HumanEval → SWE-bench Verified → Terminal-Bench，任务形态怎样变化；Coding Agent 的整体流程；故障与错误恢复
+\subsection{三代对比}
+代码评测从 HumanEval 到 SWE-bench Verified，再到 Terminal-Bench，题目一代比一代接近真实工作：
+
+\begin{table}[H]
+\centering
+\caption{三代代码评测对比}
+\label{tab:three-gen-coding-bench}
+\begin{tabular}{p{2.6cm} p{3.8cm} p{3.9cm} p{3.9cm}}
+  \toprule
+   & \textbf{HumanEval} & \textbf{SWE-bench Verified} & \textbf{Terminal-Bench} \\
+  \midrule
+  题目 & 补全一个独立的函数 & 修复一个真实的 GitHub issue & 终端里能做的任何工程任务：系统管理、安全、机器学习、数据处理、科学计算 \\
+  \addlinespace
+  Agent 拿到什么 & 函数签名和文档字符串 & issue 原文 + 整个代码仓库的快照 & 一个装好依赖的容器 \\
+  \addlinespace
+  怎么验证 & 单元测试 & \texttt{FAIL\_TO\_PASS} 与 \texttt{PASS\_TO\_PASS} 两类测试 & 隐藏测试，检查文件和程序运行结果 \\
+  \addlinespace
+  交互方式 & 一次生成就能答 & 多轮：找代码、改代码、跑测试 & 长程多轮，动辄几十到上百步 \\
+  \bottomrule
+\end{tabular}
+\end{table}
+
+\begin{tcolorbox}[enhanced, sharp corners, boxrule=0pt, frame hidden,
+                  borderline west={3pt}{0pt}{structurecolor},
+                  colback=structurecolor!5]
+三代的演进：\textbf{写对一个函数} $\rightarrow$ \textbf{在真实仓库里改对} $\rightarrow$ \textbf{在真实环境里把事办成}。HumanEval 对现在的模型已经太简单，也不像今天真正交给 Coding Agent 的活，评测重心因此一路后移。
+\end{tcolorbox}
+\subsection{SWE-bench verified}
+SWE-bench有两类测试：
+\begin{enumerate}
+    \item \textbf{\texttt{FAIL\_TO\_PASS}}：修复前失败、修复后应该通过的测试，检查这个 issue 有没有修好。
+    \item \textbf{\texttt{PASS\_TO\_PASS}}：修复前就能通过、修复后应该继续通过的测试，检查原来好好的功能有没有被改坏。
+\end{enumerate}
+
+为什么两类都要留着，看只留其中一类时，什么样的做法能骗过它：
+
+\begin{table}[H]
+\centering
+\caption{只留一类测试时的漏洞}
+\label{tab:f2p-p2p}
+\begin{tabular}{p{2.6cm} p{6.0cm} p{6.0cm}}
+  \toprule
+   & \textbf{只留 \texttt{FAIL\_TO\_PASS}} & \textbf{只留 \texttt{PASS\_TO\_PASS}} \\
+  \midrule
+  能骗过它的做法 & 修好了 issue 里的场景，却顺手改坏了别处：比如把公共函数改成只照顾这一种情况，或者删掉、重写一大块模块 & 什么都不改：这类测试在修复\textbf{之前}就能通过 \\
+  \addlinespace
+  漏掉的检查 & 原有功能有没有被破坏（回归） & 问题到底有没有修好 \\
+  \bottomrule
+\end{tabular}
+\end{table}
+
+两类测试合起来，一个查\textbf{该做的做到了}，一个查\textbf{不该动的没动坏}。
+
+\begin{tcolorbox}[enhanced, sharp corners, boxrule=0pt, frame hidden,
+                  borderline west={3pt}{0pt}{structurecolor},
+                  colback=structurecolor!5]
+\textbf{验证器要两头都查：既查“做到了要做的”，也查“没做不该做的”。}只查一头，就会把错误的解法判成对（假阳性）。教材用 AppWorld 举过同样的例子：用户让助手“批准本月室友发来的全部收款请求”，待处理的有室友本月、室友上月、同事本月三笔。只查第一笔有没有批，把三笔全批了的助手也能拿满分；只查后两笔有没有动，什么都没做的助手也能过关。
+\end{tcolorbox}
+
+按评测任务的三件套拆，一道 SWE-bench 题的题面是 issue 原文，环境是修复之前的仓库快照，验证就是上面两类测试。原始的 SWE-bench 是从 GitHub 上\textbf{自动抓取}的：找到一个修好了某条 issue、并且改了测试的已合并 PR，就做成一道题。整个过程没有人逐题检查公不公平，于是混进了两种“坏题”：
+
+\begin{itemize}
+    \item \textbf{描述不充分}——问题出在\textbf{题面}。issue 只说“某些情况下结果不对”，却没说正确结果应该是什么；维护者最后选了哪种行为，Agent 光看 issue 猜不出来。这是题面与验证器没有对齐。
+    \item \textbf{测试会把合理的解法判错}——问题出在\textbf{验证}，主要是 \texttt{FAIL\_TO\_PASS}。这些测试是 PR 作者配合自己那份修复写的，容易绑死具体写法，比如直接调用他新加的 \texttt{\_get\_ordering()}，或要求报错信息一字不差。别人换一种正确思路修好，照样不通过。
+\end{itemize}
+
+为此，项目方请了 93 名有 Python 经验的开发者，从原数据集随机抽出 1699 个样本，每个样本由三人\textbf{独立}检查描述是否充分、测试是否会排除合理解，并估计修复难度，最终留下 500 题，即 SWE-bench Verified。
+
+这件事只能靠人来做。SWE-bench 的参考解法就是原来那个 PR，而 \texttt{FAIL\_TO\_PASS} 正是照着它写的，oracle 必然满分。oracle 只能证明\textbf{原作者的写法}能通过，判断\textbf{其他合理写法}会不会被冤枉，需要懂行的人去读测试。
+
+\begin{tcolorbox}[enhanced, sharp corners, boxrule=0pt, frame hidden,
+                  borderline west={3pt}{0pt}{structurecolor},
+                  colback=structurecolor!5]
+先清理含糊或不可解的题，再考虑扩大题量。Agent 的题每跑一次都要多轮调用模型，坏题会在每次回归中反复消耗预算，也让失败无从解释；高质量的小型评估集更适合频繁运行。
+\end{tcolorbox}
+
+\subsection{Terminal-Bench}
+Terminal-Bench 的核心洞见是 \textbf{bash is the one tool to rule them all}：在 AWS 网页控制台上点一串按钮开一台云服务器，和敲一条 \texttt{aws ec2 run-instances ...} 命令，做的是同一件事。几乎所有电脑上的操作都有命令行入口，而纯文本的命令行正是语言模型最擅长处理的界面。
+
+因此 Terminal-Bench 的题可以覆盖系统管理、安全、机器学习、数据处理和科学计算，例如：
+\begin{itemize}
+    \item 修改 Linux 内核源码并编译，用 QEMU 启动后在日志里找到自定义的 \texttt{printk} 输出；
+    \item 用 MLflow 注册模型；协调部署 Git 服务和 Web 服务；
+    \item 恢复密码、对 FEAL 加密算法做差分分析。
+\end{itemize}
+
+验证方式统一是\textbf{看运行结果}，完全不问agent怎么做的。
+
+只给 bash 一个工具，也呼应了评估环境里“工具粒度要和想测的能力对齐”：工具越底层越通用，Agent 越要自己把查看、编辑、运行、调试组合起来，测的正是它的规划和诊断能力。
+\subsection{Coding agent的整体流程}
+举例：用一个小bug走完整流程：用户报告“按总价排序，100排到20前”
+\begin{table}[H]
+\centering
+\caption{Coding Agent 的整体流程}
+\label{tab:coding-agent-workflow}
+\begin{tabular}{p{2.6cm} p{6.4cm} p{5.6cm}}
+  \toprule
+  阶段 & 做什么 & 在这个 bug 上 \\
+  \midrule
+  ① 项目文档化 & 读 README 和架构文档，找源文件；对照实现、调用方和测试，弄清改动会影响哪些地方 & 找到排序相关的代码在哪 \\
+  \addlinespace
+  ② 需求理解 & 先\textbf{复现}问题，再明确目标和验收条件；目标宽泛时先拆开 & 找一个能复现“100 排在 20 前面”的输入，顺着数据看金额在哪一步变成了字符串 \\
+  \addlinespace
+  ③ 设计文档 & 改哪些模块、用什么方法、为什么、要不要新依赖、怎么验证、出了问题怎么回退 & 决定在哪里把金额转成数值 \\
+  \addlinespace
+  ④ 编码与测试 & 改代码，跑测试；失败就读报错，改完再跑 & 改比较逻辑，用原来的输入重跑，再测小数金额和金额相同的情况 \\
+  \addlinespace
+  ⑤ 审查与交付 & 检查测试覆盖不到的方面（可读性、接口兼容、性能、安全），同步文档；发现问题就退回 ④ & Lint 检查，更新文档 \\
+  \bottomrule
+\end{tabular}
+\end{table}
+这里有两个要点：
+\keypoint{1.编码任务应以通过验收为完成标准。}写出补丁只是其中一步。“测试 → 修复 → 验证”这个循环，既让 Agent 能不断修正，也给了它一个明确的停止条件：验收通过了才停。
+\keypoint{2.探索和动手的节奏，首先是模型学来的行为策略。}有的模型先把实现、调用方、测试大范围读一遍，有的先看最相关的文件、试一个小补丁，再根据编译或测试结果继续找问题。一般可以通过更换harness来判断是模型的习惯还是harness。
+\subsection{故障和错误恢复}
+长任务一定会出错。因此要知道故障在哪里出现，错误怎么恢复?
+
+\keypoint{按故障所在的层次处理}
+\begin{table}[H]
+\centering
+\caption{故障的四个层次}
+\label{tab:failure-layers}
+\begin{tabular}{p{2.6cm} p{6.0cm} p{6.0cm}}
+  \toprule
+  层次 & 常见故障 & 处理重点 \\
+  \midrule
+  API 层 & 429 限流、服务过载、超时、断连、输出长度触顶 & 查清原因，退避后重试，或调整请求 \\
+  \addlinespace
+  工具层 & 工具不存在、参数不合法、执行异常、反复返回同一个错误 & 返回能定位问题的诊断信息，修正输入 \\
+  \addlinespace
+  上下文层 & 窗口溢出、压缩失败、工具调用和结果对不上 & 调整输入量，恢复真实记录，检查消息结构 \\
+  \addlinespace
+  控制流层 & 重复操作却没进展、恢复逻辑自己递归失败 & 计数、限制恢复层数，到上限就终止或交给人 \\
+  \bottomrule
+\end{tabular}
+\end{table}
+
+关键是把\textbf{错误类型映射到具体的恢复动作}：限流就等待后重试，参数错就改参数，权限不足就去授权，工具不存在就换一种能力。否则同一个请求会在条件没变的情况下反复失败。工具出错时，把缺失的字段、允许的取值等信息作为结构化结果返回给模型，让它自己修正。
+
+\keypoint{失败和进展要一起盯}
+可以给每次调用算一个\textbf{指纹}：工具名加上规范化后的参数。同一个指纹反复出现，可能是合理的轮询，也可能是原地打转。以轨迹里连续出现的同一条 \texttt{pytest} 为例：
+
+\begin{table}[H]
+\centering
+\caption{重复调用：在验证还是在打转}
+\label{tab:repeat-or-loop}
+\begin{tabular}{p{3.6cm} p{5.5cm} p{5.5cm}}
+  \toprule
+  看什么 & 合理 & 在打转 \\
+  \midrule
+  两次之间改没改东西 & 每两次之间都有修改：改 $\rightarrow$ 测 $\rightarrow$ 改 $\rightarrow$ 测 & 中间什么都没改，连着跑 \\
+  \addlinespace
+  输出有没有变化 & 失败数在减少，或者报错换了一种 & 每次报的都是同一个错 \\
+  \addlinespace
+  是不是在等什么 & 在等服务启动，或确认测试是否不稳定，次数有上限 & 没有在等任何外部条件 \\
+  \bottomrule
+\end{tabular}
+\end{table}
+
+最隐蔽的情况是\textbf{每次都改了代码，报错却始终是同一个}：动作很多，其实一直在同一个错误的假设上修修补补，也算原地打转。每条恢复路径各自计失败次数，整个任务再用一个全局预算兜底。
+
+\keypoint{逐级恢复}
+\begin{enumerate}
+    \item \textbf{退避重试}：等待时间按指数增长并加随机抖动，遵循服务端给出的等待提示；
+    \item \textbf{调整或切换}：输出触顶就拆分任务或接续输出，服务持续不可用就切换备用模型；
+    \item \textbf{告知进展}：恢复期间告诉用户正在重试，手段用尽后再正式报告失败，让下游分得清“正在重试”和“已经失败”。
+\end{enumerate}
+
+\keypoint{恢复本身也要有终止条件}
+重试上限应从生产中真实的恢复分布来定：如果绝大多数故障在前几次重试内就已恢复，之后的重试成功率接近零，就该在这个拐点停下。恢复逻辑自己也会出错，例如上下文溢出 $\rightarrow$ 触发停止钩子 $\rightarrow$ 钩子调用模型写提交说明 $\rightarrow$ 再次溢出 $\rightarrow$ 再次触发钩子。这需要用重入标记和递归深度上限打断，整个任务还要有迭代次数、时间和费用的总上限。
+
+\begin{tcolorbox}[enhanced, sharp corners, boxrule=0pt, frame hidden,
+                  borderline west={3pt}{0pt}{structurecolor},
+                  colback=structurecolor!5]
+这些故障和恢复动作都会留在轨迹里：哪一层出了错、Agent 怎么应对、有没有原地打转，正是读轨迹时要找的东西。
+\end{tcolorbox}
+
+\section{读轨迹}
+% 7.3：从轨迹里看精力分配、命令使用和无效重复；“完成声明不等于环境事实”在公开 Benchmark 里的表现
+评测分数下降，先检验四个方向：
+\begin{itemize}
+    \item 任务初始化有没有成功；
+    \item 资源够不够，比如进程是不是被内存上限杀掉了；
+    \item 验证器本身对不对，比如正确答案被评分器误判；
+    \item 测试条件有没有变。
+\end{itemize}
+检查完测量的链路问题，再去读Trajectory。
+\subsection{单条轨迹}
+首个错误是沿时间往前追：从最后的报错倒回去，找到最早偏离目标的那一步。新增两个案例，分别补上两个新视角。
+
+举例：\texttt{edit\_file} 报 \texttt{old\_string} 匹配不上，Agent 原样重试了三次。第 6 讲只区分了直接错误和后续症状。这个字符串是在哪一层变样的？一个字符串从文件到工具，要经过这么一条链：
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  font=\small,
+  >={Stealth[length=2.2mm,width=1.8mm]},
+  st/.style={draw=#1, fill=#1!9, rounded corners=4pt, line width=0.8pt,
+             align=center, inner sep=3pt, minimum width=3.0cm, minimum height=0.95cm},
+  flow/.style={->, line width=0.9pt, draw=black!55},
+  num/.style={font=\scriptsize\bfseries, text=black!50, anchor=south west, inner sep=1pt},
+]
+  \colorlet{toolc}{teal!80!black}
+  \colorlet{harc}{structurecolor}
+  \colorlet{modc}{red!60!black}
+  % ---------- 第一行：字符串从文件走进模型 ----------
+  \node[st=toolc] (a1) at (1.6,0)   {文件原始字节};
+  \node[st=toolc] (a2) at (5.3,0)   {工具返回};
+  \node[st=harc]  (a3) at (9.0,0)   {Harness 序列化};
+  \node[st=modc]  (a4) at (12.7,0)  {模型上下文};
+  % ---------- 第二行：字符串从模型走回工具 ----------
+  \node[st=modc]  (b1) at (1.6,-1.9)  {模型输出};
+  \node[st=harc]  (b2) at (5.3,-1.9)  {解码};
+  \node[st=harc]  (b3) at (9.0,-1.9)  {工具调用解析};
+  \node[st=toolc] (b4) at (12.7,-1.9) {工具匹配\\[-2pt]{\scriptsize\color{black!60} 匹配不上就报错}};
+
+  \foreach \u/\v in {a1/a2, a2/a3, a3/a4, b1/b2, b2/b3, b3/b4}{ \draw[flow] (\u) -- (\v); }
+  \draw[flow] (a4.south) -- ++(0,-0.48) -| (b1.north);
+
+  \foreach \n/\k in {a1/1, a2/2, a3/3, a4/4, b1/5, b2/6, b3/7, b4/8}{
+    \node[num] at (\n.north west) {\k};
+  }
+
+  % ---------- 图例 ----------
+  \node[font=\footnotesize, text=black!70, anchor=north] at (7.15,-2.75)
+    {\textcolor{toolc}{\rule{0.6em}{0.6em}} 工具侧\qquad
+     \textcolor{harc}{\rule{0.6em}{0.6em}} Harness 侧\qquad
+     \textcolor{modc}{\rule{0.6em}{0.6em}} 模型侧\qquad
+     每一步都可能把字符串改个样};
+\end{tikzpicture}
+\caption{\texttt{old\_string} 从文件到工具要经过的链路}
+\label{fig:string-chain}
+\end{figure}
+
+做法是：先把 JSON 转义、换行符约定这类预期之内的变换还原到同一种表示，再逐层比对原始字节、Unicode 码点、token ID，找到第一个意外的差异。常见的元凶有两种：
+\begin{itemize}
+    \item 显示上一模一样的字符，Unicode 组合方式不同；
+    \item 反斜杠在某一层被多解码或少解码了一次。
+\end{itemize}
+
+差异第一次出现在哪一层，决定了该修哪里：
+
+\begin{table}[H]
+\centering
+\caption{按差异首次出现的位置定位修复范围}
+\label{tab:string-diff-fix}
+\begin{tabular}{p{6.0cm} p{8.6cm}}
+  \toprule
+  差异第一次出现在 & 该查什么 \\
+  \midrule
+  工具返回时就已经不对 & 文件读取与序列化 \\
+  \addlinespace
+  模型输出是对的，工具收到的却不对 & 解码与工具调用协议 \\
+  \addlinespace
+  上下文完整无误，模型自己写错了 & 模型的复制能力，这类案例可以收进训练数据 \\
+  \bottomrule
+\end{tabular}
+\end{table}
+
+另外，文件也可能在两次读写之间被并发修改，这需要通过文件版本或重新读取单独排查。
+
+\begin{tcolorbox}[enhanced, sharp corners, boxrule=0pt, frame hidden,
+                  borderline west={3pt}{0pt}{structurecolor},
+                  colback=structurecolor!5]
+这仍然是“找首个错误”，只是轴从\textbf{时间上的步骤}换成了\textbf{数据经过的层次}：沿链路找到第一个意外的差异，才知道问题出在工具、Harness 还是模型。
+\end{tcolorbox}
+
+同一个字符在不同位置干不同的活：中文正文里的引号是标点，JSON 里的双引号是语法，Markdown 里的反引号是代码的边界。用户说“把引号格式统一一下”，Agent 如果连代码里的引号一起改了，代码就跑不起来了。
+
+因此评估要先把文档切成\textbf{带作用域的片段}：中文正文、英文正文、引文、行内代码、代码块、代码注释、JSON 或 schema。每种片段规定好三件事：允许做哪些变换、哪些字符受保护、改完用什么规则验证。例如：
+
+\begin{table}[H]
+\centering
+\caption{不同作用域片段的处理要求}
+\label{tab:scope-segments}
+\begin{tabular}{p{5.6cm} p{9.0cm}}
+  \toprule
+  片段 & 处理要求 \\
+  \midrule
+  中文说明“调用 \texttt{reset()} 方法” & 调整正文标点时，保留行内代码及其反引号 \\
+  \addlinespace
+  英文原文 “Please restart the service.” & 按引用规范处理外层标点，保留引文内容 \\
+  \addlinespace
+  中文代码注释中的引号 & 按约定单独处理注释文本，并维持注释边界 \\
+  \addlinespace
+  \verb|name = "status"| & 保留字符串的语法边界，并检查代码可解析性 \\
+  \bottomrule
+\end{tabular}
+\end{table}
+
+这样，“改得对不对”就落到了一组可检查的条件上：
+\begin{itemize}
+    \item 目标区域的风格是否改对；
+    \item 引文是否原样保留；
+    \item 代码和 JSON 是否还能正常解析；
+    \item 非目标文本的编辑距离有多大。
+\end{itemize}
+作用域还没弄清时，合理的下一步是读取格式规范、检查文档结构或请用户澄清，而不是动手就改。
+
+\begin{tcolorbox}[enhanced, sharp corners, boxrule=0pt, frame hidden,
+                  borderline west={3pt}{0pt}{structurecolor},
+                  colback=structurecolor!5]
+不先划清“允许改哪里”，就没法判断哪一步改错了。归因的前提，是先有一把明确的尺子。
+\end{tcolorbox}
+
+读单条轨迹的三个视角合起来是：\textbf{沿时间}找最早偏离目标的一步；\textbf{沿链路}找第一个意外的差异；\textbf{先定作用域}，再判断改得对不对。
+
+\subsection{多条轨迹}
+总分只告诉你整体表现，逐题结果加上轨迹才能帮你找到值得优先修的“失败簇”。用AndroidWorld 走了一遍完整流程。
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=0.9, every node/.append style={transform shape},
+  >={Stealth[length=2.4mm,width=2mm]},
+  card/.style={draw=#1, fill=#1!6, rounded corners=5pt, line width=0.8pt,
+               anchor=north west, text width=6.3cm, align=left, inner sep=6pt,
+               minimum height=2.75cm, font=\footnotesize},
+  hbox/.style={draw=#1, fill=#1!10, rounded corners=4pt, line width=0.7pt,
+               align=center, minimum width=3.15cm, minimum height=1.25cm, font=\footnotesize},
+  flow/.style={->, line width=1pt, draw=black!60},
+]
+  \newcommand{\ctitle}[2]{\makebox[\linewidth]{\small\bfseries\color{#1}#2}\\[2pt]}
+  \newcommand{\lay}[2]{\fcolorbox{#1}{#1!12}{\scriptsize\bfseries #2}}
+  \newcommand{\yes}{{\color{green!45!black}$\checkmark$}}
+  \newcommand{\no}{{\color{red!65!black}$\times$}}
+
+  % ---------- 1 观察 ----------
+  \node[card=structurecolor] (b1) at (0,0)
+    {\ctitle{structurecolor}{1. 观察：诊断报告}
+     116 项任务各跑一次，总成功率约 88\%\\
+     失败集中在 4 道 Wi-Fi 设置题（失败 3 道）\\
+     轨迹：在设置页反复导航\\
+     无法确认 Wi-Fi 状态};
+
+  % ---------- 2 假设 ----------
+  \node[card=violet] (b2) at (7.4,0)
+    {\ctitle{violet}{2. 假设：两种初始解释}
+     \lay{violet}{导航}\ H1：模型不知道该去哪里\\[2pt]
+     \lay{violet}{观测}\ H5：模型看不到控件\\[2pt]
+     \lay{violet}{开销}\ H5C：哪些界面信息可以省};
+
+  \draw[flow] (b1.east) -- (b2.west);
+
+  % ---------- 3 实验 ----------
+  \node[font=\small\bfseries, text=orange!75!black] (t3) at (7.05,-3.75)
+    {3. 实验：只跑这 4 道题，其余条件全部保持一致};
+  \node[hbox=orange!80!black] (h1) at (2.6,-4.8)  {\textbf{H1 导航提示}\\成功率 25\%$\to$25\%\\{\color{black!55}token 0.47$\times$}};
+  \node[hbox=red!60!black]    (h5) at (7.05,-4.8) {\textbf{H5 完整元素树}\\成功率 25\%$\to$100\%\\{\color{red!65!black}token 2.498$\times$！}};
+  \node[hbox=orange!80!black] (h6) at (11.5,-4.8) {\textbf{H5C 精简元素树}\\成功率 100\%$\to$100\%\\{\color{black!55}token 0.506$\times$}};
+  \begin{scope}[on background layer]
+    \node[draw=orange!70!black, dashed, rounded corners=8pt, line width=0.7pt,
+          fit=(t3)(h1)(h6), inner xsep=8pt, inner ysep=6pt] (exp) {};
+  \end{scope}
+
+  % ---------- 4 决策 ----------
+  \node[card=green!50!black] (b4) at (0,-6.15)
+    {\ctitle{green!40!black}{4. 决策：成本-收益权衡}
+     \no\ H1：成功率不变 $\to$ 转查观测通道\\
+     \yes\ H5：有效，但超过 1.5 倍 token 上限\\
+     \quad\ $\to$ 保留有效观测，继续降低开销\\
+     \yes\ H5C：效果不变、token 减半 $\to$ 扩大回归};
+
+  % ---------- 5 迭代 ----------
+  \node[card=teal] (b5) at (7.4,-6.15)
+    {\ctitle{teal!70!black}{5. 迭代：扩回完整回归}
+     回到 Pixel 6、API 33 标准环境\\
+     116 项任务 $\times$ 5 次，三个目标：\\
+     成功率不降；token $\le$ 对照的 75\%\\
+     耗时 $\le$ 1.5 倍；新的失败回到第 1 步};
+
+  % 循环箭头：迭代 → 回到假设
+  \draw[flow, draw=teal!70!black] (b5.east) -- ++(0.55,0) |-
+    node[pos=0.25, right, font=\footnotesize\bfseries, text=teal!60!black, align=center]{循\\环} (b2.east);
+
+  % ---------- 方法论 ----------
+  \node[draw=black!60, fill=black!65, text=white, rounded corners=5pt, line width=0.8pt,
+        minimum width=12.5cm, minimum height=0.8cm, font=\small\bfseries] at (7.05,-9.6)
+    {方法论：观察 $\to$ 假设 $\to$ 实验 $\to$ 决策 $\to$ 迭代 = 从炼金术到科学工程};
+\end{tikzpicture}
+\caption{Benchmark 到改进的闭环：一次真实的 AndroidWorld 调优过程}
+\label{fig:benchmark-loop}
+\end{figure}
+
+图中的过程分四步：
+\begin{enumerate}
+    \item \textbf{找线索}：116 道题各跑一次，总成功率约 88\%。失败扎堆在 4 道 Wi-Fi 设置题上，失败了 3 道，轨迹里都是反复导航、确认不了状态。
+    \item \textbf{提出能被实验区分开的假设}：H1，模型不知道该往哪走；H5，模型根本看不到那个控件。
+    \item \textbf{小范围对照实验}：只用这 4 道题，模型、任务参数、随机种子、步数上限和模拟器条件全部保持一致，并交替安排运行顺序。H1 加导航提示，成功率不变；H5 换成完整的 UIAutomator 元素树，4 道全部通过，但 token 用量涨到 2.498 倍，超过预设的 1.5 倍上限；H5C 删掉不可见、无文字、不可操作的空容器，仍然全部通过，token 降到完整树的 0.506 倍。
+    \item \textbf{扩回完整回归}：回到标准环境，116 道题各跑 5 次，检查成功率不降、token 不超过对照的 75\%、耗时不超过对照的 1.5 倍。
+\end{enumerate}
+
+这个过程有三点启示：
+\begin{itemize}
+    \item \textbf{假设要能被实验区分开。}“不知道去哪”和“看不到”在轨迹表面上一模一样，都是反复导航；只有分别去改提示和改观测通道，才分得清是哪一个。
+    \item \textbf{先查输入有没有给到，再怪模型。}失败时程序已经打开了 Internet 面板，原来的接口却常常只返回状态栏，模型再仔细读导航提示也找不到控件。第 6 讲的图片记账例子是同一个教训：T3A 只收到无障碍元素树，没有收到图片像素，不能笼统记成“模型不会 OCR”。
+    \item \textbf{质量和成本一起看。}H5 成功率最高但太贵，H5C 才是能上线的方案。
+\end{itemize}
+
+\keypoint{成批的轨迹还能回答哪些问题}
+除了找失败簇，把轨迹按任务、工具和步骤汇总起来，还能回答：哪些任务反复检索却没取到必要信息，哪些工具经常失败，哪些调用占了主要的等待时间，哪些任务的消耗明显高于同类任务。这些问题单看一条轨迹回答不了。
+
+\keypoint{完成声明的另一面}
+配套项目用一个本地 7B 模型把精简树方案跑了 580 次：77 次结束时应用状态已经满分，但同时明确报告了“任务完成”的只有 26 次（约 4.48\%）。\textbf{事已经办成，却没能及时收尾。}
+
+\begin{tcolorbox}[enhanced, sharp corners, boxrule=0pt, frame hidden,
+                  borderline west={3pt}{0pt}{structurecolor},
+                  colback=structurecolor!5]
+最终状态与最终答复要分开验收，这条规则两个方向都成立：声称完成不等于环境里真的完成，环境里完成了也不等于 Agent 正确地报告了完成。
+\end{tcolorbox}

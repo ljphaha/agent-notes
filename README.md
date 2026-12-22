@@ -21,7 +21,7 @@
 | 4 | 文档工具、终端与上下文管理：检索工具与渐进式披露、Agent Skills、执行工具的安全设计与长输出观察策略、Transformer 三性质与 KV Cache、Prompt Cache 与缓存友好的上下文、上下文压缩、子 Agent 隔离与状态栏 | [ai-agent-note-4.pdf](ai-agent-note-4.pdf) |
 | 5 | 跨会话记忆、用户审批与防注入：记忆的类型与层次、记什么何时记存在哪、记忆评估、四种存储格式、记忆的更新与整理、人在回路与审批模式、插话与反问、提示注入、三层护栏、致命三要素与语义解析、提议者—审核者 | [ai-agent-note-5.pdf](ai-agent-note-5.pdf) |
 | 6 | 用模拟用户评测完整 Agent：评估任务的组成（任务设定与评估协议）、Pass@k 与 Pass^k、模拟用户（分步透露与事实锚定、双控环境）、程序检查与 LLM-as-a-Judge、评判偏差与古德哈特定律、Rubric 四原则、可信分数的四条标准、失败归因（首个错误、直接错误/症状/原因、最终状态与最终答复分开验收、因果链）、端到端回归与轨迹前缀回归 | [ai-agent-note-6.pdf](ai-agent-note-6.pdf) |
-| 7 | 运行公开 Benchmark 并读懂轨迹 | 待更新 |
+| 7 | 运行公开 Benchmark 并读懂轨迹：评测基本术语（task、trial、trajectory、两种 harness）、Harbor 任务格式、评估环境五要素、Agent 环境与验证环境隔离、三代代码评测（HumanEval → SWE-bench Verified → Terminal-Bench）、FAIL\_TO\_PASS 与 PASS\_TO\_PASS、Verified 人工筛选、Coding Agent 整体流程、故障分层与错误恢复、单条轨迹归因（沿时间、沿链路、先定作用域）、多条轨迹找失败簇 | [ai-agent-note-7.pdf](ai-agent-note-7.pdf) |
 | 8 | 设计评测任务和验证器 | 待更新 |
 
 每讲完成后上传一份 PDF，文件名为 `ai-agent-note-N.pdf`。
